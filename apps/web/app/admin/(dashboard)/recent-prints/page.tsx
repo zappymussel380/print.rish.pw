@@ -2,8 +2,8 @@ import type { Metadata } from "next";
 import { AdminPageHeader } from "@/components/admin/admin-page-header";
 import { ShowcaseEditor } from "@/components/admin/showcase-editor";
 import { requireAdminPage } from "@/lib/admin-page";
-import { getStoredCatalogAvailability } from "@/lib/catalog-availability";
-import { getRecentPrints } from "@/lib/recent-prints";
+import { getStoredCatalogAvailability } from "@print/server/lib/catalog-availability";
+import { getRecentPrints } from "@print/server/lib/recent-prints";
 
 export const metadata: Metadata = { title: "Recent prints · Admin" };
 

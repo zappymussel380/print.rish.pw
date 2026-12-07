@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import {
   MIN_PRINTABLE_DIMENSION_MM,
   WRONG_SCALE_MAX_DIMENSION_MM,

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { CATALOG } from "./catalog";
 import { INTERNAL_COST } from "./costs";
 import { MATERIAL_IDS } from "./quote-types";

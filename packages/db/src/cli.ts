@@ -1,7 +1,6 @@
 /**
- * `node migrate.mjs [migrationsDir]` — apply pending migrations to
- * DATABASE_PATH. Bundled to a single file (see package.json "build:cli") so the
- * migrate container needs nothing but Node and the .sql files.
+ * `bun src/cli.ts [migrationsDir]` — apply pending migrations to
+ * DATABASE_PATH. The migrate container runs it from the server image.
  */
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";

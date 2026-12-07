@@ -910,10 +910,10 @@ main() {
          # A different edge layout needs its networks recreated.
          [ "$old_mode" = "${CFG[SELFHOST_MODE]}" ] || dc down --remove-orphans
          write_env; render_caddyfile; start_stack; finish ;;
-      3) ANS[DOMAIN]=${CFG[SELFHOST_DOMAIN]}; sec_admin; set_admin_password; dc up -d --force-recreate web; wait_healthy 180; ok "Password changed" ;;
+      3) ANS[DOMAIN]=${CFG[SELFHOST_DOMAIN]}; sec_admin; set_admin_password; dc up -d --force-recreate api web; wait_healthy 180; ok "Password changed" ;;
       4) ANS[DOMAIN]=${CFG[SELFHOST_DOMAIN]}
          ask MAPS_URL "Google Maps embed link (optional)" "${CFG[GOOGLE_MAPS_EMBED_URL]:-}" valid_maps_or_empty "Paste the https://www.google.com/maps/embed?... link."
-         sec_integrations; configure_integrations; write_env; dc up -d --force-recreate web; wait_healthy 180; ok "Saved" ;;
+         sec_integrations; configure_integrations; write_env; dc up -d --force-recreate api web; wait_healthy 180; ok "Saved" ;;
       5) sec_printer
          local old_machine=${CFG[PRINTER_MACHINE]:-} old_multi=${CFG[PRINTER_MULTI_MATERIAL]:-0}
          local old_advanced=${CFG[PRINTER_ADVANCED]:-0} old_name=${CFG[PRINTER_DISPLAY_NAME]:-}
@@ -925,7 +925,7 @@ main() {
            die "Kept the previous printer."
          fi
          write_env
-         dc up -d --force-recreate web worker; wait_healthy 240; ok "Now quoting for ${CFG[PRINTER_DISPLAY_NAME]:-${CFG[PRINTER_MACHINE]% 0.4 nozzle}}" ;;
+         dc up -d --force-recreate api web worker; wait_healthy 240; ok "Now quoting for ${CFG[PRINTER_DISPLAY_NAME]:-${CFG[PRINTER_MACHINE]% 0.4 nozzle}}" ;;
       6) ANS[DOMAIN]=${CFG[SELFHOST_DOMAIN]}; sec_shop; sec_materials; sec_contact
          confirm "Replace the shop settings in the admin dashboard with these?" N RESET || die "Nothing was changed."
          seed_shop_settings ;;

@@ -1,7 +1,6 @@
-# Next.js web container. The Dockerfile also provides a separate short-lived
-# migration target that applies the SQLite schema before web and worker start.
-# The database is Node's built-in node:sqlite, so neither image carries a
-# database driver or client package.
+# Next.js web container: the pages only. /api is served by the Bun API server
+# (docker/server.Dockerfile), which also carries the migrate target. Pages read
+# the SQLite database through Node's built-in node:sqlite.
 
 FROM node:24-slim@sha256:6f7b03f7c2c8e2e784dcf9295400527b9b1270fd37b7e9a7285cf83b6951452d AS base
 RUN apt-get update \
@@ -16,24 +15,16 @@ COPY pnpm-workspace.yaml pnpm-lock.yaml package.json tsconfig.base.json ./
 COPY packages/db/package.json packages/db/
 COPY packages/shared/package.json packages/shared/
 COPY packages/geometry/package.json packages/geometry/
+COPY apps/server/package.json apps/server/
 COPY apps/web/package.json apps/web/
 RUN pnpm install --frozen-lockfile --filter "@print/web..."
 
-# ---------- build: next standalone + the bundled migrator ----------
+# ---------- build: next standalone ----------
 FROM deps AS build
 COPY packages ./packages
+COPY apps/server ./apps/server
 COPY apps/web ./apps/web
-RUN pnpm --filter @print/web build \
-    && pnpm --filter @print/db build:cli
-
-# ---------- tools: one-off helpers for the self-host installer ----------
-# Hashes the admin password with the lockfile's own bcryptjs — the library the
-# login route verifies with (Next bundles it, so the runner has no copy to
-# import). Built on demand by install.sh and removed after use; never deployed.
-FROM deps AS tools
-COPY apps/web/scripts/hash-password.mjs apps/web/scripts/hash-password.mjs
-USER node
-ENTRYPOINT ["node", "apps/web/scripts/hash-password.mjs"]
+RUN pnpm --filter @print/web build
 
 # ---------- runtime base: no build/package-manager tooling ----------
 FROM base AS runtime-base
@@ -52,20 +43,6 @@ RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack 
 COPY docker/web-entrypoint.sh /usr/local/bin/web-entrypoint.sh
 RUN chmod +x /usr/local/bin/web-entrypoint.sh
 
-# ---------- one-shot migration image ----------
-# One bundled file plus the .sql migrations. Whichever container first mounts
-# the empty db volume initialises it from /data/db above, owned by nextjs.
-FROM runtime-base AS migrate
-ENV NODE_ENV=production
-COPY --from=build /app/packages/db/dist/migrate.mjs /app/migrate.mjs
-# One-time Postgres → SQLite import, used by update.sh / install.sh on installs
-# that predate SQLite (see docs/DATABASE.md).
-COPY --from=build /app/packages/db/dist/pg-import.mjs /app/pg-import.mjs
-COPY packages/db/migrations /app/migrations
-COPY apps/web/scripts/seed-settings.mjs /app/seed-settings.mjs
-USER nextjs
-ENTRYPOINT ["/usr/local/bin/web-entrypoint.sh"]
-
 # ---------- public web runner: minimal standalone image ----------
 FROM runtime-base AS runner
 ENV NODE_ENV=production \
@@ -76,14 +53,8 @@ ENV NODE_ENV=production \
 COPY --from=build /app/apps/web/.next/standalone ./
 COPY --from=build /app/apps/web/.next/static ./apps/web/.next/static
 COPY --from=build /app/apps/web/public ./apps/web/public
-COPY apps/web/scripts/validate-env.mjs /app/validate-env.mjs
+COPY apps/server/scripts/validate-env.mjs /app/validate-env.mjs
 
-# Pre-create the data dirs owned by the runtime user. Docker initialises the
-# empty named volumes from these paths, so the mounted volumes inherit nextjs
-# ownership (otherwise they default to root and uploads fail with EACCES).
-RUN mkdir -p /data/uploads/thumbs /data/uploads/tmp /data/pdfs /data/db \
-    && chown -R nextjs:nextjs /data \
-    && chmod 0700 /data/uploads /data/uploads/thumbs /data/uploads/tmp /data/pdfs /data/db
 
 USER nextjs
 EXPOSE 3000

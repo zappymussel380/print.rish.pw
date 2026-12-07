@@ -1,7 +1,8 @@
 import { existsSync, mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { vi } from "@print/shared/test-vi";
 import { MATERIAL_IDS, ORCA_GENERIC_FILAMENTS } from "@print/shared";
 import {
   ProfileIndex,

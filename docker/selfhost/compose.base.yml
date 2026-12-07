@@ -13,8 +13,18 @@ services:
   #
   # Advanced mode (install.sh → "my own printer / profiles"): the owner uploads
   # OrcaSlicer presets in the admin dashboard; both services layer the live ones
-  # over this set.
+  # over this set. web and api both read the printer's name and build volume.
   web:
+    environment:
+      PRINTER_SPEC_FILE: /printer/printer.json
+      ADVANCED_PROFILES: "${PRINTER_ADVANCED:-0}"
+    volumes:
+      - ./.selfhost/profiles:/printer:ro
+    deploy:
+      resources:
+        limits:
+          cpus: "${SELFHOST_WEB_CPUS:-2}"
+  api:
     environment:
       PRINTER_SPEC_FILE: /printer/printer.json
       ADVANCED_PROFILES: "${PRINTER_ADVANCED:-0}"
@@ -42,7 +52,7 @@ services:
     image: print-tools
     build:
       context: .
-      dockerfile: docker/web.Dockerfile
+      dockerfile: docker/server.Dockerfile
       target: tools
     network_mode: none
     read_only: true

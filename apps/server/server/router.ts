@@ -1,0 +1,161 @@
+/**
+ * Request dispatch for the API server: matches a route from ./routes, runs
+ * its handler inside the request context (cookies), gates /api/admin, and
+ * applies the security headers Next's proxy.ts and next.config.ts used to add.
+ */
+import { ADMIN_AUDIENCE, TOKEN_ISSUER, adminCookieName } from "@print/shared/session-constants";
+import { verifyJwt } from "../lib/jwt";
+import { logger, safeErrorMessage } from "../lib/logger";
+import { parseCookieHeader, withRequestContext } from "./context";
+import { routes } from "./routes";
+
+// Each route types its own params ({ id }, { number }, ...); the router fills
+// them from the matched [segments], so the shape is checked per route.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Handler = (request: Request, context: { params: Promise<any> }) => Promise<Response> | Response;
+export type RouteModule = Partial<Record<"GET" | "POST" | "PUT" | "PATCH" | "DELETE", Handler>>;
+
+const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
+
+interface CompiledRoute {
+  segments: string[];
+  load: () => Promise<RouteModule>;
+  module?: RouteModule;
+}
+
+const compiled: CompiledRoute[] = routes.map(([pattern, load]) => ({ segments: pattern.split("/").slice(1), load }));
+
+function match(pathname: string): { route: CompiledRoute; params: Record<string, string> } | null {
+  const parts = pathname.split("/").slice(1);
+  if (parts.length > 1 && parts[parts.length - 1] === "") parts.pop(); // tolerate one trailing slash
+  outer: for (const route of compiled) {
+    if (route.segments.length !== parts.length) continue;
+    const params: Record<string, string> = {};
+    for (let i = 0; i < parts.length; i++) {
+      const segment = route.segments[i]!;
+      const part = parts[i]!;
+      if (segment.startsWith("[") && segment.endsWith("]")) {
+        if (part === "") continue outer;
+        try {
+          params[segment.slice(1, -1)] = decodeURIComponent(part);
+        } catch {
+          continue outer;
+        }
+      } else if (segment !== part) {
+        continue outer;
+      }
+    }
+    return { route, params };
+  }
+  return null;
+}
+
+function isHttps(): boolean {
+  return (process.env.APP_ORIGIN ?? "").startsWith("https://");
+}
+
+async function isAdminRequest(request: Request): Promise<boolean> {
+  const secret = process.env.SESSION_SECRET;
+  if (!secret) return false;
+  const key = new TextEncoder().encode(secret);
+  if (key.byteLength < 32) return false;
+  const token = parseCookieHeader(request.headers.get("cookie")).get(adminCookieName(isHttps()));
+  const payload = await verifyJwt<{ role?: string }>(token, key, { issuer: TOKEN_ISSUER, audience: ADMIN_AUDIENCE });
+  return payload?.role === "admin";
+}
+
+function contentSecurityPolicy(): string {
+  // Same policy the Next proxy applied (minus the script nonce: API responses
+  // never carry markup that runs scripts).
+  const frameSrc = process.env.GOOGLE_MAPS_EMBED_URL ? "https://www.google.com" : "'none'";
+  return [
+    "default-src 'self'",
+    "img-src 'self' blob: data:",
+    "worker-src 'self' blob:",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline'",
+    "font-src 'self'",
+    "connect-src 'self'",
+    `frame-src ${frameSrc}`,
+    "frame-ancestors 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "object-src 'none'",
+    ...(isHttps() ? ["upgrade-insecure-requests"] : []),
+  ].join("; ");
+}
+
+/** Responses from fetch() / Response.json() may have immutable headers once
+ *  sent through some paths; copy into a fresh Response when needed. */
+function mutable(response: Response): Response {
+  try {
+    response.headers.set("X-Content-Type-Options", "nosniff");
+    return response;
+  } catch {
+    return new Response(response.body, { status: response.status, statusText: response.statusText, headers: new Headers(response.headers) });
+  }
+}
+
+export function withSecurityHeaders(input: Response, pathname: string): Response {
+  const response = mutable(input);
+  const h = response.headers;
+  h.set("Content-Security-Policy", contentSecurityPolicy());
+  h.set("X-Content-Type-Options", "nosniff");
+  h.set("X-Frame-Options", "DENY");
+  h.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  h.set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()");
+  if (!/^http:\/\/(?!(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$)/.test(process.env.APP_ORIGIN ?? "")) {
+    h.set("Cross-Origin-Opener-Policy", "same-origin");
+  }
+  if (isHttps()) h.set("Strict-Transport-Security", "max-age=31536000");
+  if (pathname.startsWith("/api/admin") || pathname.startsWith("/api/quotations/")) {
+    h.set("Cache-Control", "private, no-store");
+    h.set("Referrer-Policy", "no-referrer");
+    h.set("X-Robots-Tag", "noindex, nofollow, noarchive");
+  } else if (!h.has("Cache-Control")) {
+    h.set("Cache-Control", "no-store");
+  }
+  return response;
+}
+
+function jsonError(status: number, code: string, message: string, headers?: Record<string, string>): Response {
+  return Response.json({ error: { code, message } }, { status, headers });
+}
+
+export async function handle(request: Request): Promise<Response> {
+  const url = new URL(request.url);
+  const pathname = url.pathname;
+  const respond = (response: Response) => withSecurityHeaders(response, pathname);
+
+  const found = match(pathname);
+  if (!found) return respond(jsonError(404, "NOT_FOUND", "Not found"));
+
+  const isAdminPath = pathname.startsWith("/api/admin");
+  if (isAdminPath && pathname !== "/api/admin/login" && !(await isAdminRequest(request))) {
+    return respond(jsonError(401, "UNAUTHENTICATED", "Admin login required"));
+  }
+
+  const module = (found.route.module ??= await found.route.load());
+  const method = request.method === "HEAD" ? "GET" : request.method;
+  const handler = module[method as (typeof METHODS)[number]];
+  if (!handler) {
+    const allow = METHODS.filter((m) => module[m]);
+    if (allow.includes("GET")) allow.push("HEAD" as never);
+    return respond(jsonError(405, "METHOD_NOT_ALLOWED", "Method not allowed", { Allow: allow.join(", ") }));
+  }
+
+  try {
+    const { result, setCookies } = await withRequestContext(request, async () =>
+      handler(request, { params: Promise.resolve(found.params) }),
+    );
+    const response = respond(result);
+    for (const cookie of setCookies) response.headers.append("Set-Cookie", cookie);
+    if (request.method === "HEAD") {
+      return new Response(null, { status: response.status, statusText: response.statusText, headers: response.headers });
+    }
+    return response;
+  } catch (error) {
+    logger.error({ route: pathname, method: request.method, err: safeErrorMessage(error) }, "unhandled route error");
+    return respond(jsonError(500, "INTERNAL", "Something went wrong. Please try again."));
+  }
+}

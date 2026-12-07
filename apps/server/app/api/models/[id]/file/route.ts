@@ -1,0 +1,71 @@
+import { Readable } from "node:stream";
+import { findModel } from "@print/db";
+import { UUID_RE } from "@print/shared";
+import { contentDispositionFilename, jsonError } from "@/lib/api-util";
+import { env } from "@/lib/env";
+import { clientIp, rateLimitBytes, RATE_LIMITS } from "@/lib/security";
+import { getQuoteSessionId, isAdmin } from "@/lib/session";
+import { modelPath, openPrivateFile } from "@/lib/storage";
+
+const MIME_BY_FORMAT: Record<string, string> = {
+  stl: "model/stl",
+  "3mf": "model/3mf",
+  obj: "model/obj",
+  amf: "application/x-amf",
+};
+const FORMATS = new Set(["stl", "3mf", "obj", "amf"]);
+
+/** Serve model bytes to the 3D viewer (session owner) or the admin. */
+export async function GET(request: Request, ctx: { params: Promise<{ id: string }> }) {
+  const { id } = await ctx.params;
+  if (!UUID_RE.test(id)) return jsonError(404, "NOT_FOUND", "Model not found");
+
+  const model = await findModel(id);
+  if (!model || !FORMATS.has(model.format)) {
+    return jsonError(404, "NOT_FOUND", "Model not found");
+  }
+
+  const sessionId = await getQuoteSessionId();
+  const authorised = model.sessionId === sessionId || (await isAdmin());
+  if (!authorised) return jsonError(404, "NOT_FOUND", "Model not found");
+  if (!model.storedPath) {
+    return jsonError(410, "FILE_EXPIRED", "The file has been removed by the retention policy");
+  }
+
+  const budget = await rateLimitBytes(
+    "model-download",
+    clientIp(request),
+    model.sizeBytes,
+    env.downloadWindowBytes,
+    RATE_LIMITS.upload.windowSeconds,
+  );
+  if (!budget.allowed) {
+    const response = jsonError(429, "DOWNLOAD_BUDGET_EXCEEDED", "Download limit reached. Please try again later.");
+    response.headers.set("Retry-After", String(budget.retryAfterSeconds));
+    return response;
+  }
+
+  let opened: Awaited<ReturnType<typeof openPrivateFile>>;
+  try {
+    // Ignore the DB path after using its emptiness as the retention marker. The
+    // actual path is derived from server-owned identifiers and opened no-follow.
+    opened = await openPrivateFile(
+      modelPath(model.id, model.format),
+      env.maxUploadBytes,
+      model.sizeBytes,
+    );
+  } catch {
+    return jsonError(410, "FILE_EXPIRED", "The file has been removed by the retention policy");
+  }
+
+  const stream = Readable.toWeb(opened.handle.createReadStream()) as unknown as ReadableStream;
+  return new Response(stream, {
+    headers: {
+      "Content-Type": MIME_BY_FORMAT[model.format] ?? "application/octet-stream",
+      "Content-Length": String(opened.size),
+      "Content-Disposition": contentDispositionFilename(model.originalName),
+      "Cache-Control": "private, no-store",
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
+}

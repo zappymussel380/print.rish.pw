@@ -19,7 +19,7 @@ import {
   type OrcaGenericFilament,
   type PublicMaterial,
 } from "@print/shared";
-import type { SlicerProfilesState } from "@/lib/slicer-profiles";
+import type { SlicerProfilesState } from "@print/server/lib/slicer-profiles";
 import { errorMessage } from "./slicer-profiles-editor";
 
 const PROFILES_API = "/api/admin/slicer-profiles";

@@ -1,12 +1,13 @@
 # Database
 
 One SQLite file (`/data/db/print.sqlite`, WAL mode) on a Docker volume shared
-by the web and worker containers on the same host. There is no database server,
+by the api, web and worker containers on the same host. There is no database server,
 and no Redis: the job queue and the short-lived keys (rate limits, locks,
 storage reservations, caches, the worker heartbeat) are tables in the same file.
 
 Code reaches it through `@print/db` (`packages/db`): [Kysely](https://kysely.dev)
-for typed queries over Node 24's built-in `node:sqlite` (Bun's `bun:sqlite` later),
+for typed queries over Bun's built-in `bun:sqlite` (the API server, migrations,
+tests) or Node 24's `node:sqlite` (the Next pages and the worker bundle),
 with the table types hand-written in
 [`packages/db/src/schema.ts`](../packages/db/src/schema.ts) and the schema in
 [`packages/db/migrations/`](../packages/db/migrations/).
@@ -70,10 +71,10 @@ DATABASE_PATH=./.data/print.sqlite pnpm db:migrate     # development
 docker compose run --rm migrate                        # production / compose
 ```
 
-Production does not migrate from the web process. The `migrate` service (the
-web image's `migrate` target: a single bundled `migrate.mjs` plus the `.sql`
-files, no network) runs first, and web and worker start only after it exits
-successfully.
+Production does not migrate from a serving process. The `migrate` service (the
+server image's `migrate` target: Bun running `packages/db/src/cli.ts` over the
+`.sql` files, no network) runs first, and api, web and worker start only after
+it exits successfully.
 
 ## Concurrency
 
@@ -98,10 +99,10 @@ enforced inside the claim. `packages/db/src/kv.ts` replaces the Redis keys
 
 `docker compose run --rm -T --no-deps migrate backup > print-$(date +%F).sqlite`
 writes a consistent snapshot (`VACUUM INTO`) while the site keeps running.
-Restore with web and worker stopped:
+Restore with api, web and worker stopped:
 
 ```bash
-docker compose stop web worker
+docker compose stop api web worker
 docker compose run --rm -T --no-deps migrate restore < print-2026-12-07.sqlite
 docker compose up -d
 ```
@@ -115,7 +116,7 @@ Installs older than the SQLite release kept their data in the `pgdata` volume.
 `update.sh` (and a re-run of `install.sh`) do the move automatically: stop web
 and worker, export every application table with
 [`scripts/pg-export.sh`](../scripts/pg-export.sh), create the SQLite schema, and
-import with `pg-import.mjs`, which writes everything in one transaction, reads
+import with the migrate image's `pg-import` mode, which writes everything in one transaction, reads
 every row back and compares it column by column, and checks foreign keys before
 committing. Queue jobs and Redis keys are not carried over (they are transient).
 The `pgdata` and `redisdata` volumes are left untouched, so `update.sh
@@ -131,7 +132,7 @@ scripts/pg-export.sh /root/pg-export                   # finds the postgres cont
 git pull && docker compose build
 docker compose run --rm migrate
 chown -R 1001:1001 /root/pg-export
-docker compose run --rm -T -v /root/pg-export:/export:ro --entrypoint node migrate /app/pg-import.mjs /export
+docker compose run --rm -T -v /root/pg-export:/export:ro migrate pg-import /export
 docker compose up -d --remove-orphans                  # removes the postgres/redis containers, not their volumes
 ```
 

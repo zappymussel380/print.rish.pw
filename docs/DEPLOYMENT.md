@@ -31,7 +31,7 @@ Generate independent random values. Do not reuse passwords:
 
 ```bash
 openssl rand -hex 32   # SESSION_SECRET
-pnpm --filter @print/web hash-password
+pnpm --filter @print/server hash-password
 ```
 
 The password helper prompts on the terminal (at least 12 characters, at most 72
@@ -79,7 +79,7 @@ Check service health from inside the compose proxy, where the published-port
 transport allowlist does not apply:
 
 ```bash
-docker compose exec -T proxy wget -qO- http://web:3000/api/health
+docker compose exec -T proxy wget -qO- http://api:3001/api/health
 ```
 
 After the outer edge is configured, also verify the complete trusted path with
@@ -214,7 +214,7 @@ second publicly reachable path to port 8080.
 ## 5. Operations
 
 ```bash
-docker compose logs -f web worker
+docker compose logs -f api web worker
 docker compose restart web
 docker compose pull
 docker compose up -d --build

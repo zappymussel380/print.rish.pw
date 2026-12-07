@@ -2,7 +2,11 @@ import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { vi } from "@print/shared/test-vi";
+const __actual = [
+  { ...(await import("./config.js")) } as typeof import("./config.js"),
+] as const;
 
 const state = vi.hoisted(() => ({ dir: "" }));
 
@@ -10,7 +14,7 @@ const state = vi.hoisted(() => ({ dir: "" }));
 // untrusted children without the setpriv identity drop (root checkouts under
 // /root are unreadable to the parser uid). The runner must honor it so the
 // local HTTP flow harness can run; production never sets it (NODE_ENV guard).
-vi.mock("./config.js", () => ({
+vi.mock("./config.js", async () => ({ ...__actual[0], ...(await (() => ({
   config: {
     get parseWorkRoot() {
       return join(state.dir, "work");
@@ -22,7 +26,7 @@ vi.mock("./config.js", () => ({
     thumbSize: 64,
     allowInsecureSlicer: true,
   },
-}));
+}))()) }));
 
 const { removeParseWorkDir, runPreparedParse } = await import("./parse-runner");
 
@@ -53,7 +57,7 @@ describe("runPreparedParse under ALLOW_INSECURE_SLICER", () => {
       },
       {
         childCommand: [
-          resolve(process.cwd(), "node_modules/.bin/tsx"),
+          process.execPath,
           resolve(process.cwd(), "src/parse-child.ts"),
         ],
       },

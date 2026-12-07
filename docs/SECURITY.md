@@ -94,6 +94,14 @@ guarantee; CI and update automation are the ongoing controls.
   `modelNotQuoted` delete fences, conditional status transitions). This was
   traded for removing the PostgreSQL and Redis services and their client
   libraries.
+- **Pages and API are separate processes (December 2026).** The Next pages
+  (`web`) and the Bun API server (`api`) run in separate containers. Only `api`
+  mounts the upload and PDF volumes and is reachable at `/api`; nginx routes by
+  path. Both still share the one SQLite file and receive the same environment,
+  so this is a step toward, not yet, least privilege for the page renderer.
+  Session cookies (HS256, `crypto.subtle`) and the admin password check
+  (`Bun.password`, reading the existing bcrypt hashes) are verified in `api`;
+  `web` only reads the admin cookie to gate admin pages.
 - CSP still permits inline styles for current React/Next rendering. Script
   execution is nonce protected, but removing `style-src 'unsafe-inline'` would
   further reduce style-injection impact.

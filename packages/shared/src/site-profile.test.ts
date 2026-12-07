@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { STOCK_MATERIAL_IDS } from "./quote-types";
 import {
   GUIDE_BLANK_ROW,

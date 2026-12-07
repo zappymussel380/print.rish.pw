@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { isMailFrom, isMailHost, normalizeMailSettings } from "./mail-settings-schema";
 
 describe("mail settings", () => {

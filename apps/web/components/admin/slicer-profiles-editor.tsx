@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { CUSTOM_FILAMENT_SLOTS, type ProfileSlot } from "@print/shared";
-import type { SlicerProfilesState } from "@/lib/slicer-profiles";
+import type { SlicerProfilesState } from "@print/server/lib/slicer-profiles";
 
 const API = "/api/admin/slicer-profiles";
 const HEADERS = { "X-Requested-With": "XMLHttpRequest" };

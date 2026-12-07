@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { ACCENTS, ACCENT_IDS, DEFAULT_ACCENT, accentCss, isAccentId } from "@print/shared";
 
 /** WCAG relative luminance of a #rrggbb colour. */

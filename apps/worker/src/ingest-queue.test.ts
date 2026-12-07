@@ -2,7 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { vi } from "@print/shared/test-vi";
 import { Queue, Worker, db, kv, type ActiveJob } from "@print/db";
 import { useTestDatabase } from "@print/db/testing";
 import {
@@ -12,6 +13,9 @@ import {
   type IngestJobData,
   type IngestJobResult,
 } from "@print/shared";
+const __actual = [
+  { ...(await import("./config.js")) } as typeof import("./config.js"),
+] as const;
 
 /**
  * The upload ingest pipeline end to end on the database queue: two uploads
@@ -21,7 +25,7 @@ import {
  */
 
 const state = vi.hoisted(() => ({ dir: "" }));
-vi.mock("./config.js", async () => ({
+vi.mock("./config.js", async () => ({ ...__actual[0], ...(await (async () => ({
   printerSpec: (await import("@print/shared")).DEFAULT_PRINTER_SPEC,
   config: {
     get uploadDir() {
@@ -43,13 +47,13 @@ vi.mock("./config.js", async () => ({
     stepConvertBin: "/nonexistent",
     stepConvertTimeoutMs: 30_000,
   },
-}));
+}))()) }));
 
 const { INGEST_WORKER_OPTIONS, processIngestJob } = await import("./ingest");
 const getIngestCountAhead = (q: Queue<IngestJobData, IngestJobResult>, id: string) => q.countAhead(id);
 
 const PARSE = {
-  childCommand: [resolve(process.cwd(), "node_modules/.bin/tsx"), resolve(process.cwd(), "src/parse-child.ts")],
+  childCommand: [process.execPath, resolve(process.cwd(), "src/parse-child.ts")],
   sandbox: false,
 };
 const log = { info: vi.fn(), warn: vi.fn() } as never;
@@ -163,7 +167,7 @@ describe("worker upload ingest queue", () => {
     const rows = await db().selectFrom("UploadedModel").selectAll().where("sessionId", "=", sessionId).execute();
     expect(rows.map((r) => r.originalName)).toEqual(["first-cube.stl"]);
     expect(firstJob.returnValue?.models[0]?.id).toBe(rows[0]!.id);
-    await expect(access(rows[0]!.storedPath)).resolves.toBeUndefined();
+    await expect(access(rows[0]!.storedPath)).resolves.toBeFalsy();
 
     for (const data of [first, second]) {
       await expect(access(tmp(data))).rejects.toMatchObject({ code: "ENOENT" });

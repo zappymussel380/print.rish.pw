@@ -1,9 +1,9 @@
 import type { ReactNode } from "react";
 import { toPublicCatalog } from "@print/shared";
-import { getCatalogAvailability } from "@/lib/catalog-availability";
-import { getMaterialHelper, toPublicHelper } from "@/lib/material-helper";
-import { getPricing } from "@/lib/pricing-settings";
-import { getTax, toPublicTax } from "@/lib/tax-settings";
+import { getCatalogAvailability } from "@print/server/lib/catalog-availability";
+import { getMaterialHelper, toPublicHelper } from "@print/server/lib/material-helper";
+import { getPricing } from "@print/server/lib/pricing-settings";
+import { getTax, toPublicTax } from "@print/server/lib/tax-settings";
 import { CatalogProvider } from "@/lib/use-catalog";
 
 // Rates and colours are live admin settings, so every quote page is rendered

@@ -1,6 +1,6 @@
 import { chmod, chown, mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import pino from "pino";
+import { createLogger } from "@print/shared/logger";
 import { Queue, Worker, closeDatabase, databasePath, findModel, findSlice, db, json, kv, repeatEvery, sweepJobs, type ActiveJob } from "@print/db";
 import {
   WORKER_HEARTBEAT_KEY,
@@ -35,7 +35,7 @@ import {
   type SliceAttemptIdentity,
 } from "./slice-state.js";
 
-const log = pino({ level: process.env.LOG_LEVEL ?? "info" });
+const log = createLogger();
 
 if (!SLICE_PIPELINE_VERSION.includes(`orca-${config.slicerVersion}-`)) {
   throw new Error(

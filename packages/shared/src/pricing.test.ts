@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { CATALOG } from "./catalog";
 import { priceQuote } from "./pricing";
 import type { QuoteLineInput } from "./pricing";

@@ -3,12 +3,16 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_MODEL_CONFIG } from "@print/shared";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "bun:test";
+import { vi } from "@print/shared/test-vi";
+const __actual = [
+  { ...(await import("./config.js")) } as typeof import("./config.js"),
+] as const;
 
 const stubFixture = vi.hoisted(() => ({ workRoot: "" }));
 
-vi.mock("./config.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./config")>();
+vi.mock("./config.js", async () => {
+  const actual = __actual[0];
   return {
     ...actual,
     config: {

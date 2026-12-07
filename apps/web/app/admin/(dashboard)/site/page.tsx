@@ -3,9 +3,9 @@ import { AdminPageHeader } from "@/components/admin/admin-page-header";
 import { FaqEditor } from "@/components/admin/faq-editor";
 import { SiteEditor } from "@/components/admin/site-editor";
 import { requireAdminPage } from "@/lib/admin-page";
-import { getStoredCatalogAvailability } from "@/lib/catalog-availability";
-import { getFaqSettings, getGeneratedFaq } from "@/lib/faq";
-import { getStoredSiteProfile } from "@/lib/site-profile";
+import { getStoredCatalogAvailability } from "@print/server/lib/catalog-availability";
+import { getFaqSettings, getGeneratedFaq } from "@print/server/lib/faq";
+import { getStoredSiteProfile } from "@print/server/lib/site-profile";
 
 export const metadata: Metadata = { title: "Site · Admin" };
 

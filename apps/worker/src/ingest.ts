@@ -11,7 +11,7 @@ import {
 } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
-import type { Logger } from "pino";
+import type { Logger } from "@print/shared/logger";
 import { db, json, modelNotQuoted, transaction, type ActiveJob, type Job } from "@print/db";
 import {
   INGEST_ADMISSION_KEY,

@@ -8,19 +8,20 @@
   "sideEffects": false,
   "exports": {
     ".": "./src/index.ts",
-    "./session-constants": "./src/session-constants.ts"
+    "./session-constants": "./src/session-constants.ts",
+    "./logger": "./src/logger.ts",
+    "./test-vi": "./src/test-vi.ts"
   },
   "scripts": {
     "lint": "eslint . --max-warnings=0",
-    "test": "vitest run",
-    "test:watch": "vitest",
+    "test": "bun test --isolate",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "zod": "^4.6.6"
   },
   "devDependencies": {
-    "typescript": "^6.0.3",
-    "vitest": "^5.1.2"
+    "@types/bun": "^1.3.0",
+    "typescript": "^6.0.3"
   }
 }

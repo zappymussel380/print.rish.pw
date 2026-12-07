@@ -7,11 +7,11 @@ import { MaterialHelperEditor } from "@/components/admin/material-helper-editor"
 import { RatesEditor } from "@/components/admin/rates-editor";
 import { SlicerProfilesEditor } from "@/components/admin/slicer-profiles-editor";
 import { requireAdminPage } from "@/lib/admin-page";
-import { getReadyCustomMaterials, getStoredCatalogAvailability } from "@/lib/catalog-availability";
-import { getMaterialHelper } from "@/lib/material-helper";
-import { getPricing } from "@/lib/pricing-settings";
-import { advancedProfilesEnabled } from "@/lib/printer";
-import { getSlicerProfilesState } from "@/lib/slicer-profiles";
+import { getReadyCustomMaterials, getStoredCatalogAvailability } from "@print/server/lib/catalog-availability";
+import { getMaterialHelper } from "@print/server/lib/material-helper";
+import { getPricing } from "@print/server/lib/pricing-settings";
+import { advancedProfilesEnabled } from "@print/server/lib/printer";
+import { getSlicerProfilesState } from "@print/server/lib/slicer-profiles";
 
 export const metadata: Metadata = { title: "Filament · Admin" };
 

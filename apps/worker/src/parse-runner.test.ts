@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import {
   ParseRunnerPublicError,
   removeParseWorkDir,
@@ -21,7 +21,7 @@ function fixture(name: string): Promise<Buffer> {
 }
 
 const realChild = [
-  resolve(process.cwd(), "node_modules/.bin/tsx"),
+  process.execPath,
   resolve(process.cwd(), "src/parse-child.ts"),
 ];
 
@@ -76,7 +76,7 @@ describe("runPreparedParse", () => {
         derived: false,
         triangleCount: 12,
       });
-      await expect(readFile(join(prepared.outDir, model.fileName))).resolves.toEqual(contents);
+      await expect(readFile(join(prepared.outDir, model.fileName)) as Promise<unknown>).resolves.toEqual(contents);
       const thumb = await readFile(join(prepared.outDir, model.thumbFile!));
       expect(thumb.subarray(0, 4)).toEqual(PNG_MAGIC);
     } finally {

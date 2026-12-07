@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { ModelParseError } from "@print/geometry";
 import { parseChildOutputSchema, type ParseChildParams } from "@print/shared";
 import { executeParseChild, ParseChildPublicError } from "./parse-child";
@@ -71,7 +71,7 @@ describe("executeParseChild prepare mode", () => {
       bboxMm: { x: 20, y: 20, z: 20 },
     });
     expect(model.fileHash).toBe(createHash("sha256").update(contents).digest("hex"));
-    await expect(readFile(join(staged.outDir, "model-0.stl"))).resolves.toEqual(contents);
+    await expect(readFile(join(staged.outDir, "model-0.stl")) as Promise<unknown>).resolves.toEqual(contents);
     const thumb = await readFile(join(staged.outDir, "thumb-0.png"));
     expect(thumb.subarray(0, 4)).toEqual(PNG_MAGIC);
     expect(parseChildOutputSchema.parse(result)).toEqual(result);
@@ -212,7 +212,7 @@ describe("parse-child CLI", () => {
   }> {
     return await new Promise((resolvePromise, rejectPromise) => {
       const child = spawn(
-        resolve(process.cwd(), "node_modules/.bin/tsx"),
+        process.execPath,
         ["src/parse-child.ts", JSON.stringify(params)],
         { cwd: process.cwd(), stdio: ["ignore", "pipe", "pipe"] },
       );
@@ -252,7 +252,7 @@ describe("parse-child CLI", () => {
 
   it("exits with an internal code for invalid parameters without leaking JSON", async () => {
     const child = spawn(
-      resolve(process.cwd(), "node_modules/.bin/tsx"),
+      process.execPath,
       ["src/parse-child.ts", "{\"mode\":\"nope\"}"],
       { cwd: process.cwd(), stdio: ["ignore", "pipe", "pipe"] },
     );

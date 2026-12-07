@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "bun:test";
+import { vi } from "@print/shared/test-vi";
 import {
   ACCEPT_ATTR,
   hasAcceptedExtension,

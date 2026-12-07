@@ -1,6 +1,7 @@
 /**
- * `node pg-import.mjs <exportDir>` — import a Postgres export (scripts/pg-export.sh)
- * into DATABASE_PATH, which `migrate.mjs` must already have created.
+ * `bun src/pg-import-cli.ts <exportDir>` — import a Postgres export
+ * (scripts/pg-export.sh) into DATABASE_PATH, which the migrate step must
+ * already have created.
  */
 import { existsSync } from "node:fs";
 import { databasePath } from "./db";

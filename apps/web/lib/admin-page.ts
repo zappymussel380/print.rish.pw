@@ -1,5 +1,5 @@
 import { redirect } from "next/navigation";
-import { isAdmin } from "./session";
+import { isAdmin } from "./next-cookies";
 
 /** Admin pages check the session themselves, on top of the proxy's gate: a
  *  layout isn't re-run when moving between its pages, and the PII queries

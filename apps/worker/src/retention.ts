@@ -1,6 +1,6 @@
 import { lstat, opendir, rm as removeTree, unlink } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import type { Logger } from "pino";
+import type { Logger } from "@print/shared/logger";
 import { db, getSettingRow, modelNotQuoted, findModel } from "@print/db";
 
 const TERMINAL = ["COMPLETED", "DELIVERED", "CANCELLED"] as const;

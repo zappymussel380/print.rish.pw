@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { CATALOG, MATERIAL_IDS, isCustomMaterial, materialFamily } from "@print/shared";
 import { MACHINE_PROFILE, config, filamentProfile, stubSlicerEnabled } from "./config";
 

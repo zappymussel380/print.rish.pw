@@ -7,10 +7,10 @@ import { accentCss, listJoin, materialFamily, MATERIAL_IDS } from "@print/shared
 import { SiteFooter } from "@/components/shell/site-footer";
 import { SiteHeader } from "@/components/shell/site-header";
 import { ViewTransitions } from "@/components/shell/view-transitions";
-import { getCatalogAvailability } from "@/lib/catalog-availability";
-import { getPricing } from "@/lib/pricing-settings";
+import { getCatalogAvailability } from "@print/server/lib/catalog-availability";
+import { getPricing } from "@print/server/lib/pricing-settings";
 import { SiteProvider } from "@/lib/site-context";
-import { getSiteProfile } from "@/lib/site-profile";
+import { getSiteProfile } from "@print/server/lib/site-profile";
 import "./globals.css";
 
 const inter = localFont({

@@ -11,7 +11,7 @@ import {
   settingsKey,
   type SupportMode,
 } from "@print/shared";
-import { formatDimensions, formatBytes, formatVolume } from "@/lib/format";
+import { formatDimensions, formatBytes, formatVolume } from "@print/server/lib/format";
 import { previewColour, tintThumbPixels } from "@/lib/preview-colour";
 import {
   type QuoteModel,

@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { PageIntro } from "@/components/shell/page-intro";
-import { getFaq } from "@/lib/faq";
+import { getFaq } from "@print/server/lib/faq";
 
 export const metadata: Metadata = {
   title: "FAQ",

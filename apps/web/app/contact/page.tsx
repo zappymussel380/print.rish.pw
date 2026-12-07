@@ -2,9 +2,9 @@ import { Mail, MapPin, MessageCircle, Phone } from "lucide-react";
 import type { Metadata } from "next";
 import { ContactForm } from "@/components/contact/contact-form";
 import { PageIntro } from "@/components/shell/page-intro";
-import { getMailConfig } from "@/lib/mail-settings";
-import { siteConfig } from "@/lib/site-config";
-import { getSiteProfile, profileWhatsappUrl } from "@/lib/site-profile";
+import { getMailConfig } from "@print/server/lib/mail-settings";
+import { siteConfig } from "@print/server/lib/site-config";
+import { getSiteProfile, profileWhatsappUrl } from "@print/server/lib/site-profile";
 
 export async function generateMetadata(): Promise<Metadata> {
   const [{ brandName, city }, mail] = await Promise.all([getSiteProfile(), getMailConfig()]);

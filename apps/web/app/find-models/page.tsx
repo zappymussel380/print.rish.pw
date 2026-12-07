@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { ExternalLink } from "lucide-react";
 import Link from "next/link";
-import { getPrinterProfile } from "@/lib/printer";
+import { getPrinterProfile } from "@print/server/lib/printer";
 import { PageIntro } from "@/components/shell/page-intro";
 import { MODEL_SOURCES } from "@/lib/model-sources";
 

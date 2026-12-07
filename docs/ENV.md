@@ -30,7 +30,7 @@ transport peer internally as `X-Proxy-Peer-IP`.
 | Variable | Required | Notes |
 | --- | --- | --- |
 | `SESSION_SECRET` | yes | At least 32 random bytes; signs purpose-separated quote, admin, and shipping tokens. Generate with `openssl rand -hex 32`. |
-| `ADMIN_PASSWORD_HASH` | yes | Generate with the prompt-only `pnpm --filter @print/web hash-password`. Input must have at least 12 characters and at most 72 UTF-8 bytes. |
+| `ADMIN_PASSWORD_HASH` | yes | Generate with the prompt-only `pnpm --filter @print/server hash-password`. Input must have at least 12 characters and at most 72 UTF-8 bytes. |
 
 Docker Compose interpolates `$` in `.env`; double every `$` in the bcrypt hash
 to `$$`. The container receives the intended single-dollar value.
@@ -84,7 +84,7 @@ one. Review vendor retention/access terms before enabling it.
 | `SLICE_WORK_DIR` | `/tmp/slice-jobs` | Private per-job scratch root. |
 | `SLICER_UID` / `SLICER_GID` | `1002` / `3000` | Base identity for untrusted per-job slicer processes. |
 | `STORAGE_UID` / `STORAGE_GID` | `1001` / `1001` | Durable storage owner. |
-| `LOG_LEVEL` | `info` | Structured web/worker log level. |
+| `LOG_LEVEL` | `info` | Structured api/worker log level (pino-compatible JSON lines). |
 | `ALLOW_INSECURE_SLICER` | false | Dangerous local-development escape hatch. Ignored in production; never deploy it. |
 | `STUB_SLICER` | false | Source-run HTTP-flow harness only. Literal `true` requires `NODE_ENV=development` or `test`; worker startup refuses it otherwise. It writes synthetic cache rows, so use only a disposable database file. Intentionally absent from Compose. |
 

@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { PageIntro } from "@/components/shell/page-intro";
 import { CheckoutForm } from "@/components/quote/checkout-form";
-import { getRetention } from "@/lib/retention-settings";
+import { getRetention } from "@print/server/lib/retention-settings";
 
 export const metadata: Metadata = {
   title: "Review & submit",

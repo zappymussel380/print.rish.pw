@@ -79,7 +79,7 @@ jobs:
             fi
           done
 
-          docker run --rm --add-host web:127.0.0.1 \
+          docker run --rm --add-host web:127.0.0.1 --add-host api:127.0.0.1 \
             -e TRUSTED_PROXY_CIDR=192.0.2.10/32 \
             -v "$PWD/docker/proxy/05-validate-trusted-proxy.sh:/docker-entrypoint.d/05-validate-trusted-proxy.sh:ro" \
             -v "$PWD/docker/proxy/nginx.conf:/etc/nginx/templates/default.conf.template:ro" \
@@ -102,6 +102,15 @@ jobs:
 
       - name: Enable pinned pnpm
         run: corepack enable && corepack prepare pnpm@11.12.0 --activate
+
+      - name: Install pinned Bun
+        # Copied out of the same digest-pinned image the API server runs on, so
+        # tests and production use one Bun build and no extra action is trusted.
+        run: |
+          id=$(docker create oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18)
+          sudo docker cp "$id:/usr/local/bin/bun" /usr/local/bin/bun
+          docker rm "$id" >/dev/null
+          bun --version
 
       - name: Install locked dependencies
         run: pnpm install --frozen-lockfile
@@ -143,7 +152,8 @@ jobs:
       - name: Full HTTP quotation flow
         shell: bash
         env:
-          APP_ORIGIN: http://127.0.0.1:3000
+          APP_ORIGIN: http://127.0.0.1:3001
+          PORT: "3001"
           STORAGE_RESERVE_MB: "1"
           MAX_UPLOAD_MB: "10"
           MAX_SESSION_UPLOAD_MB: "20"
@@ -152,7 +162,7 @@ jobs:
         run: |
           set -euo pipefail
           flow_root="$(mktemp -d)"
-          web_log="$flow_root/web.log"
+          web_log="$flow_root/api.log"
           worker_log="$flow_root/worker.log"
           web_pid=""
           worker_pid=""
@@ -192,7 +202,9 @@ jobs:
           export PDF_DIR="$flow_root/pdfs"
           export SLICE_WORK_DIR="$flow_root/slice-jobs"
 
-          setsid pnpm --filter @print/web dev >"$web_log" 2>&1 &
+          # The flow exercises the API only, so it talks to the API server
+          # directly; the Next pages are not involved.
+          setsid pnpm --filter @print/server start >"$web_log" 2>&1 &
           web_pid=$!
           setsid env \
             NODE_ENV=test \
@@ -201,7 +213,7 @@ jobs:
             pnpm --filter @print/worker start >"$worker_log" 2>&1 &
           worker_pid=$!
 
-          STUB_SLICER=true pnpm --filter @print/web test:flow
+          STUB_SLICER=true pnpm --filter @print/server test:flow
 
       - name: Build
         run: pnpm build
@@ -221,7 +233,7 @@ jobs:
   # So this job builds the actual images and runs the actual stack, then drives
   # one real slice through the public API. `docker compose up` is what makes it
   # meaningful: the worker image's CMD is `node dist/index.js`, so this is also
-  # the only check that ever executes the shipped bundle rather than tsx on the
+  # the only check that ever executes the shipped bundle rather than Bun on the
   # sources.
   images:
     name: Container images
@@ -275,25 +287,25 @@ jobs:
         # The web build is where a monorepo-only module resolution shows up, and
         # the worker build is where the Dockerfile's OpenCASCADE symlink
         # assertion actually runs — a zero-match glob there is silent at runtime.
-        run: docker compose build web migrate worker
+        run: docker compose build api web migrate worker
 
       - name: Apply migrations from the migrate image
         run: docker compose run --rm migrate
 
       - name: Start the stack
-        run: docker compose up -d web worker
+        run: docker compose up -d api web worker
 
-      - name: Wait for web and worker to report healthy
+      - name: Wait for api, web and worker to report healthy
         # The worker's healthcheck is its database heartbeat, so this also proves
         # the shipped bundle booted and connected rather than merely started.
         run: |
           for _ in $(seq 1 60); do
             unhealthy=0
-            for svc in web worker; do
+            for svc in api web worker; do
               state=$(docker inspect -f '{{.State.Health.Status}}' "$(docker compose ps -q "$svc")" 2>/dev/null || echo starting)
               [ "$state" = "healthy" ] || unhealthy=1
             done
-            if [ "$unhealthy" -eq 0 ]; then echo "web and worker healthy"; exit 0; fi
+            if [ "$unhealthy" -eq 0 ]; then echo "api, web and worker healthy"; exit 0; fi
             sleep 5
           done
           echo "stack did not become healthy" >&2
@@ -306,8 +318,16 @@ jobs:
           # name pattern: another compose project on the same host would match
           # too, and the checks would then quietly run against the wrong stack.
           net=$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' \
-            "$(docker compose ps -q web)" | tr ' ' '\n' | grep -m1 backend)
-          for path in /api/health / /quote /contact /faq /materials /pricing; do
+            "$(docker compose ps -q web)" | tr ' ' '\n' | grep -m1 edge)
+          code=$(docker run --rm --network "$net" curlimages/curl:8.11.1 \
+            -s -o /dev/null -w '%{http_code}' "http://api:3001/api/health")
+          echo "$code  /api/health (api)"
+          [ "$code" = "200" ] || { echo "expected 200 from the API health" >&2; exit 1; }
+          admin_api=$(docker run --rm --network "$net" curlimages/curl:8.11.1 \
+            -s -o /dev/null -w '%{http_code}' "http://api:3001/api/admin/site")
+          echo "$admin_api  /api/admin/site (API admin gate)"
+          [ "$admin_api" = "401" ] || { echo "API admin gate did not refuse" >&2; exit 1; }
+          for path in / /quote /contact /faq /materials /pricing; do
             code=$(docker run --rm --network "$net" curlimages/curl:8.11.1 \
               -s -o /dev/null -w '%{http_code}' "http://web:3000${path}")
             echo "$code  $path"
@@ -324,9 +344,9 @@ jobs:
         run: |
           set -euo pipefail
           net=$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' \
-            "$(docker compose ps -q web)" | tr ' ' '\n' | grep -m1 backend)
+            "$(docker compose ps -q api)" | tr ' ' '\n' | grep -m1 edge)
           docker run --rm --network "$net" -v "$PWD:/workspace" -w /workspace \
-            node:24 node apps/web/scripts/stack-slice-smoke.mjs http://web:3000 https://web:3000
+            oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 bun apps/server/scripts/stack-slice-smoke.mjs http://api:3001 https://web:3000
 
       - name: Assert Orca staged inside the job sandbox
         # Regression guard for the 2026-08-11 outage: if this shared path exists,
@@ -372,6 +392,10 @@ jobs:
 
       - name: Install and build
         run: |
+          # The worker bundle is built by Bun (same pinned binary as the verify job).
+          id=$(docker create oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18)
+          sudo docker cp "$id:/usr/local/bin/bun" /usr/local/bin/bun
+          docker rm "$id" >/dev/null
           corepack enable
           corepack prepare pnpm@11.12.0 --activate
           pnpm install --frozen-lockfile

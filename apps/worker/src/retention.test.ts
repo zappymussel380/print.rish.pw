@@ -2,9 +2,13 @@ import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { vi } from "@print/shared/test-vi";
 import { closeDatabase, findModel, findQuotation, putSetting, useDatabase } from "@print/db";
 import { insertModel, insertQuotation, useTestDatabase } from "@print/db/testing";
+const __actual = [
+  { ...(await import("./config.js")) } as typeof import("./config.js"),
+] as const;
 
 const LIVE_ID = "11111111-1111-4111-8111-111111111111";
 const DEAD_ID = "22222222-2222-4222-8222-222222222222";
@@ -15,7 +19,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 
-vi.mock("./config.js", () => ({
+vi.mock("./config.js", async () => ({ ...__actual[0], ...(await (() => ({
   config: {
     get uploadDir() {
       return mocks.state.dir;
@@ -27,7 +31,7 @@ vi.mock("./config.js", () => ({
     fileRetentionDays: 30,
     quotationRetentionDays: 90,
   },
-}));
+}))()) }));
 
 const { loadRetentionPolicy, runRetention } = await import("./retention");
 

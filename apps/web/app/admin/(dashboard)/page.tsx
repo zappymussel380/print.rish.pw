@@ -10,7 +10,7 @@ import {
 } from "@print/shared";
 import { AdminDashboard, type AdminStats, type QuotationRow } from "@/components/admin/admin-dashboard";
 import { requireAdminPage } from "@/lib/admin-page";
-import { getPricing } from "@/lib/pricing-settings";
+import { getPricing } from "@print/server/lib/pricing-settings";
 
 export const metadata: Metadata = { title: "Admin" };
 
