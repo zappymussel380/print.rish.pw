@@ -19,7 +19,10 @@ COPY apps/server ./apps/server
 # Tests and their fixtures never ship.
 RUN find packages apps -path '*/node_modules' -prune -o -type f \
         \( -name '*.test.ts' -o -name '*.test.tsx' \) -print0 | xargs -0 rm -f \
-    && rm -rf apps/server/test packages/*/fixtures
+    && rm -rf apps/server/test packages/*/fixtures \
+    # The build context keeps the checkout's file modes; a checkout made under
+    # umask 077 would leave sources the runtime user cannot read.
+    && chmod -R a+rX,go-w /app
 
 # ---------- runtime base ----------
 FROM oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 AS runtime-base
@@ -32,7 +35,7 @@ RUN groupadd -g 1001 app \
 WORKDIR /app
 COPY --from=deps /app /app
 COPY docker/server-entrypoint.sh /usr/local/bin/server-entrypoint.sh
-RUN chmod +x /usr/local/bin/server-entrypoint.sh
+RUN chmod 0755 /usr/local/bin/server-entrypoint.sh
 
 # ---------- one-shot migration / maintenance image ----------
 # Whichever container first mounts the empty db volume initialises it from

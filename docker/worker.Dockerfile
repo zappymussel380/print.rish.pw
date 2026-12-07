@@ -49,7 +49,8 @@ COPY apps/worker ./apps/worker
 # just the bundles, the committed profiles and the manifest (ESM "type").
 RUN pnpm --filter @print/worker build \
     && mkdir -p /opt/worker-app \
-    && cp -r apps/worker/dist apps/worker/profiles apps/worker/package.json /opt/worker-app/
+    && cp -r apps/worker/dist apps/worker/profiles apps/worker/package.json /opt/worker-app/ \
+    && chmod -R a+rX,go-w /opt/worker-app
 
 # ---------- stage 3: runtime ----------
 FROM ubuntu:26.04@sha256:678c6550cc43645e08669028bc177f50be4e7c5b8cca677067b1914d4afc7a03
