@@ -26,7 +26,8 @@ options, updates and rollback.
 
 | Area | Tech |
 | --- | --- |
-| Web (UI + API) | Next.js 16 App Router, TypeScript, Tailwind v4 |
+| API + public pages | Bun (`Bun.serve`), server-rendered HTML, vanilla TS modules |
+| Quote builder + admin | Next.js 16 App Router, TypeScript, Tailwind v4 (moving to the Bun server) |
 | 3D preview | three.js (dynamic, client-only) |
 | Slicing worker | OrcaSlicer headless, consuming a SQLite-backed job queue |
 | Data, queue, cache, rate limits | SQLite (one file, WAL) via Kysely |
@@ -37,7 +38,8 @@ options, updates and rollback.
 
 ```
 print/
-├── apps/web/        Next.js app (routes, components, lib)
+├── apps/server/     Bun server: API routes, public pages, client modules
+├── apps/web/        Next.js app: quote builder and admin dashboard
 ├── apps/worker/     queue worker: OrcaSlicer runner, thumbnails, retention
 ├── packages/
 │   ├── db/          SQLite schema/migrations, Kysely queries, job queue, kv

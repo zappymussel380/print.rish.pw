@@ -95,15 +95,18 @@ guarantee; CI and update automation are the ongoing controls.
   traded for removing the PostgreSQL and Redis services and their client
   libraries.
 - **Pages and API are separate processes (December 2026).** The Next pages
-  (`web`) and the Bun API server (`api`) run in separate containers. Only `api`
-  mounts the upload and PDF volumes and is reachable at `/api`; nginx routes by
-  path. Both still share the one SQLite file and receive the same environment,
+  (`web`: the quote builder and admin dashboard) and the Bun server (`api`:
+  the API plus the public pages, the quotation confirmation and the admin
+  sign-in) run in separate containers. Only `api` mounts the upload and PDF
+  volumes; nginx routes by exact path (asserted by
+  `docker/proxy/body-limits-test.sh`). Both still share the one SQLite file and receive the same environment,
   so this is a step toward, not yet, least privilege for the page renderer.
   Session cookies (HS256, `crypto.subtle`) and the admin password check
   (`Bun.password`, reading the existing bcrypt hashes) are verified in `api`;
   `web` only reads the admin cookie to gate admin pages.
-- CSP still permits inline styles for current React/Next rendering. Script
-  execution is nonce protected, but removing `style-src 'unsafe-inline'` would
+- CSP still permits inline styles for current React/Next rendering (and the
+  Bun pages' accent `<style>`). Script execution is nonce protected on the Next
+  pages and `script-src 'self'` with no inline script on the Bun pages, but removing `style-src 'unsafe-inline'` would
   further reduce style-injection impact.
 - An administrator may download a hostile but valid model. Treat downloads as
   untrusted and inspect/open them only in patched, isolated desktop software.

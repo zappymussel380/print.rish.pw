@@ -397,6 +397,11 @@ html[data-theme="dark"] {
    length — a long fade and a snappy page are mutually exclusive here. These
    durations are kept short and front-loaded (fast fade, gentle rise) so the
    transition still reads as intentional but the page is clickable in ~0.45s. */
+/* Full page loads between this app and apps/server's pages. */
+@view-transition {
+  navigation: auto;
+}
+
 ::view-transition-old(root) {
   animation: vt-page-out 0.9s var(--ease-out) both;
 }

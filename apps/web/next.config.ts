@@ -31,7 +31,9 @@ const nextConfig: NextConfig = {
   async rewrites() {
     if (process.env.NODE_ENV !== "development") return [];
     const api = process.env.API_DEV_ORIGIN ?? "http://127.0.0.1:3001";
-    return [{ source: "/api/:path*", destination: `${api}/api/:path*` }];
+    // Everything apps/server renders, so `pnpm dev` behaves like nginx.
+    const served = ["/api/:path*", "/assets/:path*", "/", "/pricing", "/materials", "/faq", "/contact", "/find-models", "/recent-prints", "/quotation/:path*", "/admin/login"];
+    return served.map((source) => ({ source, destination: `${api}${source}` }));
   },
   async headers() {
     return [

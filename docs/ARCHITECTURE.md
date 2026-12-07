@@ -6,13 +6,27 @@ Three long-running application containers and one short-lived migration task
 share a pnpm workspace:
 
 - **api** (`apps/server`) — a Bun HTTP server (`Bun.serve`) for every `/api`
-  route. Route handlers live in `app/api/**/route.ts` and take a web-standard
-  `Request`; `server/router.ts` matches them, gates `/api/admin`, and adds the
-  security headers. It is the only process holding provider credentials
-  (mail, Telegram, Shiprocket) and the only one that writes uploads and PDFs.
-- **web** (`apps/web`) — Next.js 16, the pages only. Reads settings from the
-  database for server rendering; it imports the shared server modules from
-  `@print/server/lib/*`.
+  route and for the server-rendered public pages. Route handlers live in
+  `app/api/**/route.ts` and take a web-standard `Request`; `server/router.ts`
+  matches them, gates `/api/admin`, and adds the security headers. It is the
+  only process holding provider credentials (mail, Telegram, Shiprocket) and
+  the only one that writes uploads and PDFs.
+  - **Pages** (`pages/`): home, pricing, materials, FAQ, contact, find models,
+    recent prints, the quotation confirmation and the admin sign-in are plain
+    functions returning HTML from the auto-escaping ``html`…` `` template
+    (`pages/html.ts`); `pages/layout.ts` is the shared shell. Styles are one
+    hand-written stylesheet (`public/site.css`, the same tokens as the Next
+    app's `globals.css`); behaviour is small ES modules in `client/` (theme
+    toggle and menu, contact form, showcase viewer, quotation link, sign-in).
+  - **Assets** (`/assets/`): `client/*.ts` is bundled by `Bun.build` in
+    memory when the server starts (no build step, content-hashed URLs cached
+    as immutable); `public/` is served as is with a `?v=` hash. No inline
+    script runs on these pages, so their CSP is plain `script-src 'self'`.
+- **web** (`apps/web`) — Next.js 16, now only the quote builder (`/quote`)
+  and the admin dashboard (`/admin/*`); they move to the Bun server in later
+  phases. Reads settings from the database for server rendering; it imports
+  the shared server modules from `@print/server/lib/*`. Links between the two
+  are ordinary page loads, animated by cross-document view transitions.
 - **worker** (`apps/worker`) — queue consumers that inspect uploads, run
   OrcaSlicer, render thumbnails, and perform the daily retention sweep. It has
   no network. Bun builds it into self-contained bundles that run on Node 24,

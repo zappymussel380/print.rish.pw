@@ -1,7 +1,6 @@
 "use client";
 
 import { Menu, X } from "lucide-react";
-import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
 import { splitBrand } from "@print/shared";
@@ -31,19 +30,19 @@ export function SiteHeader() {
   return (
     <header className="sticky top-0 z-40 border-b border-line bg-[color-mix(in_srgb,var(--bg)_82%,transparent)] backdrop-blur-[18px]">
       <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-5">
-        <Link href="/" className="flex items-center gap-2 font-[650] tracking-[0.02em]">
+        <a href="/" className="flex items-center gap-2 font-[650] tracking-[0.02em]">
           <PrinterMark className="size-5 shrink-0 text-accent" />
           <span>
             <span className="text-accent">{brand.accent}</span>
             {brand.rest ? <span className="text-text">{brand.rest}</span> : null}
           </span>
-        </Link>
+        </a>
 
         <nav aria-label="Main" className="hidden items-center gap-1 md:flex">
           {nav.map((item) => {
             const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
             return (
-              <Link
+              <a
                 key={item.href}
                 href={item.href}
                 aria-current={active ? "page" : undefined}
@@ -54,7 +53,7 @@ export function SiteHeader() {
                 }`}
               >
                 {item.label}
-              </Link>
+              </a>
             );
           })}
         </nav>
@@ -81,13 +80,13 @@ export function SiteHeader() {
           className="border-t border-line px-5 pb-4 pt-2 md:hidden"
         >
           {nav.map((item) => (
-            <Link
+            <a
               key={item.href}
               href={item.href}
               className="block rounded-lg px-2 py-2.5 text-sm font-[550] text-muted transition-colors hover:text-text"
             >
               {item.label}
-            </Link>
+            </a>
           ))}
         </nav>
       )}

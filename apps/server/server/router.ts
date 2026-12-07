@@ -1,12 +1,14 @@
 /**
- * Request dispatch for the API server: matches a route from ./routes, runs
- * its handler inside the request context (cookies), gates /api/admin, and
- * applies the security headers Next's proxy.ts and next.config.ts used to add.
+ * Request dispatch: /api/* matches a route from ./routes, runs its handler
+ * inside the request context (cookies) and gates /api/admin; any other path is
+ * a page from ../pages. Both get the security headers Next's proxy.ts and
+ * next.config.ts used to add.
  */
 import { ADMIN_AUDIENCE, TOKEN_ISSUER, adminCookieName } from "@print/shared/session-constants";
 import { verifyJwt } from "../lib/jwt";
 import { logger, safeErrorMessage } from "../lib/logger";
 import { parseCookieHeader, withRequestContext } from "./context";
+import { matchPage, notFoundPage } from "../pages";
 import { routes } from "./routes";
 
 // Each route types its own params ({ id }, { number }, ...); the router fills
@@ -65,8 +67,8 @@ async function isAdminRequest(request: Request): Promise<boolean> {
 }
 
 function contentSecurityPolicy(): string {
-  // Same policy the Next proxy applied (minus the script nonce: API responses
-  // never carry markup that runs scripts).
+  // Same policy the Next proxy applied, minus its script nonce: the pages
+  // served here load every script from /assets/ and inline none.
   const frameSrc = process.env.GOOGLE_MAPS_EMBED_URL ? "https://www.google.com" : "'none'";
   return [
     "default-src 'self'",
@@ -108,7 +110,12 @@ export function withSecurityHeaders(input: Response, pathname: string): Response
     h.set("Cross-Origin-Opener-Policy", "same-origin");
   }
   if (isHttps()) h.set("Strict-Transport-Security", "max-age=31536000");
-  if (pathname.startsWith("/api/admin") || pathname.startsWith("/api/quotations/")) {
+  if (
+    pathname.startsWith("/api/admin") ||
+    pathname.startsWith("/api/quotations/") ||
+    pathname.startsWith("/admin") ||
+    pathname.startsWith("/quotation/")
+  ) {
     h.set("Cache-Control", "private, no-store");
     h.set("Referrer-Policy", "no-referrer");
     h.set("X-Robots-Tag", "noindex, nofollow, noarchive");
@@ -122,10 +129,40 @@ function jsonError(status: number, code: string, message: string, headers?: Reco
   return Response.json({ error: { code, message } }, { status, headers });
 }
 
+/** Server-rendered pages and their /assets. GET and HEAD only. */
+async function handlePage(request: Request, pathname: string): Promise<Response> {
+  const respond = (response: Response) => withSecurityHeaders(response, pathname);
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    return respond(new Response("Method not allowed", { status: 405, headers: { Allow: "GET, HEAD" } }));
+  }
+  try {
+    const page = matchPage(pathname);
+    const { result, setCookies } = await withRequestContext(request, async () =>
+      page ? page(request) : notFoundPage(pathname),
+    );
+    const response = respond(result);
+    for (const cookie of setCookies) response.headers.append("Set-Cookie", cookie);
+    if (request.method === "HEAD") {
+      return new Response(null, { status: response.status, statusText: response.statusText, headers: response.headers });
+    }
+    return response;
+  } catch (error) {
+    logger.error({ route: pathname, err: safeErrorMessage(error) }, "page render failed");
+    return respond(
+      new Response("<!DOCTYPE html><title>Error</title><p>Something went wrong. Please try again.</p>", {
+        status: 500,
+        headers: { "Content-Type": "text/html; charset=utf-8" },
+      }),
+    );
+  }
+}
+
 export async function handle(request: Request): Promise<Response> {
   const url = new URL(request.url);
   const pathname = url.pathname;
   const respond = (response: Response) => withSecurityHeaders(response, pathname);
+
+  if (!pathname.startsWith("/api/")) return handlePage(request, pathname);
 
   const found = match(pathname);
   if (!found) return respond(jsonError(404, "NOT_FOUND", "Not found"));

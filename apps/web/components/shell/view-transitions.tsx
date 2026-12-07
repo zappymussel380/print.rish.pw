@@ -54,6 +54,9 @@ export function ViewTransitions({ children }: { children: ReactNode }) {
       // keep their native browser behaviour — router.push would hijack them.
       if (url.origin !== location.origin || url.pathname === location.pathname) return;
       if (url.pathname.startsWith("/api/")) return;
+      // Only the pages this app still renders; the rest are served by
+      // apps/server and load normally (with a cross-document transition).
+      if (!/^\/(?:quote|admin)(?:\/|$)/.test(url.pathname) || url.pathname === "/admin/login") return;
 
       e.preventDefault();
       const href = url.pathname + url.search + url.hash;

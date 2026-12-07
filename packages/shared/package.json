@@ -10,7 +10,9 @@
     ".": "./src/index.ts",
     "./session-constants": "./src/session-constants.ts",
     "./logger": "./src/logger.ts",
-    "./test-vi": "./src/test-vi.ts"
+    "./test-vi": "./src/test-vi.ts",
+    "./email-hint": "./src/email-hint.ts",
+    "./model-sources": "./src/model-sources.ts"
   },
   "scripts": {
     "lint": "eslint . --max-warnings=0",

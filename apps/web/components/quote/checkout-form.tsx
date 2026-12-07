@@ -2,7 +2,6 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { ArrowRight, Loader2 } from "lucide-react";
 import {
   formatDuration,
@@ -17,7 +16,7 @@ import {
 } from "@print/shared";
 import { computePricing } from "@/lib/pricing-client";
 import { submitQuotation, type CheckoutError } from "@/lib/checkout-client";
-import { emailSuggestions, isProbablyEmail } from "@/lib/email-hint";
+import { emailSuggestions, isProbablyEmail } from "@print/shared/email-hint";
 import { sliceCacheKey, useQuoteStore } from "@/lib/quote-store";
 import { catalogColourName, catalogMaterialName, useCatalog } from "@/lib/use-catalog";
 import { useSite } from "@/lib/site-context";
@@ -45,7 +44,6 @@ export function CheckoutForm({
   /** How long finished quotations are kept (admin → Settings → File clean-up); null = for good. */
   quotationRetentionDays: number | null;
 }) {
-  const router = useRouter();
   const catalog = useCatalog();
   const { city } = useSite();
   const models = useQuoteStore((s) => s.models);
@@ -145,7 +143,10 @@ export function CheckoutForm({
       // Keep the bearer in the URL fragment: fragments are never sent in HTTP
       // requests, proxy logs, or Referer headers. The server also set a scoped
       // HttpOnly access cookie on the submission response.
-      router.push(`/quotation/${result.number}#token=${result.accessToken}`);
+      // The confirmation page is served by apps/server, so this is a full
+      // page load rather than a client-side route change.
+      // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- served by apps/server, not a Next page
+      window.location.assign(`/quotation/${result.number}#token=${result.accessToken}`);
     } catch (err) {
       setError(err as CheckoutError);
       setSubmitting(false);
