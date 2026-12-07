@@ -2,15 +2,24 @@
 
 ## Overview
 
-Two long-running application containers and one short-lived migration task
+Three long-running application containers and one short-lived migration task
 share a pnpm workspace:
 
-- **web** (`apps/web`) — Next.js 16. Serves the UI and all API route handlers.
+- **api** (`apps/server`) — a Bun HTTP server (`Bun.serve`) for every `/api`
+  route. Route handlers live in `app/api/**/route.ts` and take a web-standard
+  `Request`; `server/router.ts` matches them, gates `/api/admin`, and adds the
+  security headers. It is the only process holding provider credentials
+  (mail, Telegram, Shiprocket) and the only one that writes uploads and PDFs.
+- **web** (`apps/web`) — Next.js 16, the pages only. Reads settings from the
+  database for server rendering; it imports the shared server modules from
+  `@print/server/lib/*`.
 - **worker** (`apps/worker`) — queue consumers that inspect uploads, run
   OrcaSlicer, render thumbnails, and perform the daily retention sweep. It has
-  no network.
-- **migrate** (one-shot target from the web Dockerfile) — applies the numbered
-  SQLite migrations, then exits; web and worker start only after it succeeds.
+  no network. Bun builds it into self-contained bundles that run on Node 24,
+  whose V8 heap ceiling bounds the untrusted parse child.
+- **migrate** (one-shot target from the server Dockerfile) — applies the
+  numbered SQLite migrations, then exits; the other services start only after
+  it succeeds.
 
 They share three workspace packages:
 
@@ -22,7 +31,7 @@ They share three workspace packages:
   returns a triangle soup, bounding box and volume (no three.js in Node).
 
 There are no backing services. All state is one SQLite file (WAL) on the `db`
-volume shared by web and worker: business tables, the ingest/slice/profile/
+volume shared by api, web and worker: business tables, the ingest/slice/profile/
 maintenance job queue, slice-cache coordination, rate limits, locks, and the
 worker heartbeat. See [DATABASE.md](DATABASE.md).
 
@@ -30,11 +39,14 @@ worker heartbeat. See [DATABASE.md](DATABASE.md).
           ┌────────── VPS host nginx (print.rish.pw, TLS) ──────────┐
           │                    │ Tailscale
           ▼                    ▼
-     ┌─────────┐  8080   ┌──────────┐        ┌────────────────────┐
+     ┌─────────┐  8080   ┌──────────┐ pages  ┌────────────────────┐
      │  proxy  │────────▶│   web    │        │       worker       │
-     │ (nginx) │         │ (Next)   │        │ (no network; Orca  │
-     └─────────┘         └──────────┘        │  under private uid)│
-                           │      │          └────────────────────┘
+     │ (nginx) │──┐ /api └──────────┘        │ (no network; Orca  │
+     └─────────┘  └─────▶┌──────────┐        │  under private uid)│
+                         │   api    │        └────────────────────┘
+                         │  (Bun)   │
+                         └──────────┘
+                           │      │                  │      │
                            │      │   db volume    │      │
                            │      └──▶ print.sqlite ◀─────┘      │
                            │          (tables, jobs, kv)         │
@@ -51,7 +63,7 @@ Only the **proxy** publishes a port. The VPS host nginx terminates TLS for
 `POST /api/uploads` streams the multipart body through busboy to an exclusively
 created private temporary file, hashing (sha256) as it flows. It has a
 10-minute absolute deadline in addition to proxy idle timeouts. After transport
-checks, the web process enqueues a UUID ticket and returns `202` with the real
+checks, the API process enqueues a UUID ticket and returns `202` with the real
 count of jobs ahead. The session-owned status endpoint reports queued,
 processing, done, or a customer-safe failure without disclosing another
 customer's filename or job data.

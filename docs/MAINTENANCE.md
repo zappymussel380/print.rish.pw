@@ -213,7 +213,7 @@ tests/build/smoke slicing before deployment.
   introduce sensitive data.
 
 ```bash
-docker compose logs -f web worker migrate
+docker compose logs -f api web worker migrate
 ```
 
 ## Rotating access credentials

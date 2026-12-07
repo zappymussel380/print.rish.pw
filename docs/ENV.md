@@ -84,7 +84,7 @@ one. Review vendor retention/access terms before enabling it.
 | `SLICE_WORK_DIR` | `/tmp/slice-jobs` | Private per-job scratch root. |
 | `SLICER_UID` / `SLICER_GID` | `1002` / `3000` | Base identity for untrusted per-job slicer processes. |
 | `STORAGE_UID` / `STORAGE_GID` | `1001` / `1001` | Durable storage owner. |
-| `LOG_LEVEL` | `info` | Structured web/worker log level. |
+| `LOG_LEVEL` | `info` | Structured api/worker log level (pino-compatible JSON lines). |
 | `ALLOW_INSECURE_SLICER` | false | Dangerous local-development escape hatch. Ignored in production; never deploy it. |
 | `STUB_SLICER` | false | Source-run HTTP-flow harness only. Literal `true` requires `NODE_ENV=development` or `test`; worker startup refuses it otherwise. It writes synthetic cache rows, so use only a disposable database file. Intentionally absent from Compose. |
 

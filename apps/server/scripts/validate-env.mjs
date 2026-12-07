@@ -55,4 +55,4 @@ if (!databasePath.startsWith("/") || databasePath.includes("\0")) {
   throw new Error("DATABASE_PATH must be an absolute file path");
 }
 
-console.log("[web] Security-critical environment validated");
+console.log("[env] Security-critical environment validated");

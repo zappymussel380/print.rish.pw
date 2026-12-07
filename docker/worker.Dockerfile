@@ -1,4 +1,6 @@
-# Slicing worker: Node 24 runtime + OrcaSlicer (headless via xvfb).
+# Slicing worker: Node 24 runtime + OrcaSlicer (headless via xvfb). Bun builds
+# the worker into self-contained bundles (dist/); Node runs them, because the
+# untrusted parse child's heap ceiling (--max-old-space-size) is a V8 flag.
 #
 # Base is ubuntu:24.04 to match the glibc/webkit the upstream AppImage is built
 # against (asset: OrcaSlicer_Linux_AppImage_Ubuntu2404_*). The AppImage is
@@ -32,6 +34,7 @@ RUN echo "${ORCA_SHA256}  /tmp/orca.AppImage" | sha256sum -c - \
 
 # ---------- stage 2: production worker dependency tree ----------
 FROM node-runtime AS app-build
+COPY --from=oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 /usr/local/bin/bun /usr/local/bin/bun
 RUN corepack enable && corepack prepare pnpm@11.12.0 --activate
 WORKDIR /build
 COPY pnpm-workspace.yaml pnpm-lock.yaml package.json tsconfig.base.json ./
@@ -42,10 +45,11 @@ COPY apps/worker/package.json apps/worker/
 RUN pnpm install --frozen-lockfile --filter "@print/worker..."
 COPY packages ./packages
 COPY apps/worker ./apps/worker
+# Every dependency is bundled into dist/, so the runtime needs no node_modules:
+# just the bundles, the committed profiles and the manifest (ESM "type").
 RUN pnpm --filter @print/worker build \
-    && pnpm --filter @print/worker deploy --legacy --prod /opt/worker-app \
-    && find /opt/worker-app -type f \( -name '*.test.ts' -o -name '*.test.js' \) -delete \
-    && rm -rf /opt/worker-app/test-fixtures /opt/worker-app/src /opt/worker-app/build.mjs
+    && mkdir -p /opt/worker-app \
+    && cp -r apps/worker/dist apps/worker/profiles apps/worker/package.json /opt/worker-app/
 
 # ---------- stage 3: runtime ----------
 FROM ubuntu:26.04@sha256:678c6550cc43645e08669028bc177f50be4e7c5b8cca677067b1914d4afc7a03
@@ -121,7 +125,7 @@ COPY --from=app-build /opt/worker-app ./worker
 # launches each concurrent Orca through setpriv with a unique uid/gid and no
 # capabilities. Orca receives only a verified private scratch copy, preventing
 # it from reading the database, the upload vault, or another active job.
-# The worker ships compiled JS (dist/); tsx and other build tooling are
+# The worker ships bundled JS (dist/); Bun, pnpm and other build tooling are
 # intentionally absent from the runtime image.
 # Standalone `docker run` fails closed as the unprivileged worker. The reviewed
 # Compose service explicitly overrides this to root plus a narrow capability

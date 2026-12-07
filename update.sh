@@ -23,7 +23,7 @@ ENV_FILE="$ROOT_DIR/.env"
 BACKUP_DIR="$ROOT_DIR/backups"
 KEEP_BACKUPS=5
 STATE_FILE="$ROOT_DIR/.selfhost/last-update"
-SERVICES_BUILT=(web worker migrate)
+SERVICES_BUILT=(api web worker migrate)
 
 YES=0; REBUILD=0; FULL=0; ROLLBACK=0; AFTER_PULL=0
 
@@ -194,11 +194,17 @@ rollback() {
   sha=$(git -C "$ROOT_DIR" rev-parse --short "$prev")
   head_line "Rolling back to $sha"
   for svc in "${SERVICES_BUILT[@]}"; do
+    # Versions from before the API split have no api image; their compose file
+    # has no api service either, and `up --remove-orphans` stops the new one.
+    [ "$svc" = api ] && ! docker image inspect "print-api:rollback-$sha" >/dev/null 2>&1 && continue
     docker image inspect "print-$svc:rollback-$sha" >/dev/null 2>&1 \
       || die "The saved images for $sha are gone (print-$svc:rollback-$sha); can't roll back automatically."
   done
   git -C "$ROOT_DIR" reset --quiet --hard "$prev"
-  for svc in "${SERVICES_BUILT[@]}"; do docker tag "print-$svc:rollback-$sha" "print-$svc:latest"; done
+  for svc in "${SERVICES_BUILT[@]}"; do
+    docker image inspect "print-$svc:rollback-$sha" >/dev/null 2>&1 || continue
+    docker tag "print-$svc:rollback-$sha" "print-$svc:latest"
+  done
   load_env
   CFG[SELFHOST_VERSION]=$sha
   write_env
@@ -214,7 +220,7 @@ rollback() {
     say "  If the site misbehaves, restore the backup taken just before the update:"
     case "$backup" in
       *.pgdump) say "    cd $ROOT_DIR && docker compose exec -T postgres pg_restore -U ${CFG[POSTGRES_USER]} -d ${CFG[POSTGRES_DB]} --clean --if-exists < $backup" ;;
-      *) say "    cd $ROOT_DIR && docker compose stop web worker && docker compose run --rm -T --no-deps migrate restore < $backup && docker compose up -d" ;;
+      *) say "    cd $ROOT_DIR && docker compose stop api web worker && docker compose run --rm -T --no-deps migrate restore < $backup && docker compose up -d" ;;
     esac
   fi
 }

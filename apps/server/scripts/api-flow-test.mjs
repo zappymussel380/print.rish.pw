@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -91,21 +91,21 @@ async function jsonResponse(response, expectedStatus, label) {
   return body;
 }
 
-async function waitForDevServer() {
+async function waitForServer() {
   const deadline = Date.now() + 60_000;
   while (Date.now() < deadline) {
     try {
       const response = await request("/api/health");
       if (response.status === 200) return;
     } catch {
-      // Next may still be compiling or binding its socket.
+      // The server may still be binding its socket.
     }
     await delay(250);
   }
-  throw new Error("The Next.js dev server did not become healthy within 60 seconds");
+  throw new Error("The API server did not become healthy within 60 seconds");
 }
 
-await waitForDevServer();
+await waitForServer();
 
 const fixtureUrl = new URL(
   "../../worker/test-fixtures/calibration-cube.stl",

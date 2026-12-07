@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 /** Drive one real slice through the running stack's public API.
  *
  * The point is that nothing here reaches into a container. The worker picks the

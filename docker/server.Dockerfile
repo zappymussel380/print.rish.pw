@@ -51,8 +51,7 @@ ENTRYPOINT ["bun", "/app/apps/server/scripts/hash-password.mjs"]
 
 # ---------- API server ----------
 FROM runtime-base AS runner
-ENV PORT=3001 \
-    HOSTNAME=0.0.0.0
+ENV PORT=3001
 USER app
 EXPOSE 3001
 ENTRYPOINT ["/usr/local/bin/server-entrypoint.sh"]

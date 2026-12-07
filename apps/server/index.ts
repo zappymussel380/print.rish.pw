@@ -7,7 +7,10 @@ import { logger } from "./lib/logger";
 import { handle } from "./server/router";
 
 const port = Number(process.env.PORT ?? 3001);
-const hostname = process.env.HOSTNAME ?? "0.0.0.0";
+// Not HOSTNAME: Docker and most shells set that to the machine's own name.
+// Loopback by default outside production, so `pnpm dev` is not exposed on the
+// LAN; the container listens on every interface of its private network.
+const hostname = process.env.API_HOST ?? (process.env.NODE_ENV === "production" ? "0.0.0.0" : "127.0.0.1");
 
 const server = Bun.serve({
   port,

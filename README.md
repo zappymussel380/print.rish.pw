@@ -50,10 +50,11 @@ print/
 ## Quick start (development)
 
 ```bash
-pnpm install --frozen-lockfile                            # Node.js >= 24
-# create apps/web/.env.local as documented in docs/INSTALL.md
+pnpm install --frozen-lockfile                            # Node.js >= 24 and Bun 1.4
+# create apps/web/.env.local and apps/server/.env.local as in docs/INSTALL.md
 DATABASE_PATH=$PWD/.data/print.sqlite pnpm db:migrate  # creates the SQLite file
-pnpm --filter @print/web dev                           # web on :3000
+pnpm --filter @print/server dev                        # API on :3001
+pnpm --filter @print/web dev                           # pages on :3000, /api proxied to :3001
 ```
 
 The native slicer worker should run through its hardened container, not under a

@@ -30,8 +30,8 @@ docker network create --subnet "$SUBNET" "$NET" >/dev/null
 # Any response that is not nginx's own 413 proves the body reached the upstream.
 # The stub must not impose a limit of its own: nginx defaults to 1 MiB, which
 # would masquerade as the proxy rejecting a large-but-allowed body.
-docker run -d --name "stub-$$" --network "$NET" --network-alias web "$NGINX_IMAGE" \
-  sh -c 'printf "server{listen 3000;client_max_body_size 0;location /{return 204;}}" > /etc/nginx/conf.d/default.conf; exec nginx -g "daemon off;"' >/dev/null
+docker run -d --name "stub-$$" --network "$NET" --network-alias web --network-alias api "$NGINX_IMAGE" \
+  sh -c 'printf "server{listen 3000;listen 3001;client_max_body_size 0;location /{return 204;}}" > /etc/nginx/conf.d/default.conf; exec nginx -g "daemon off;"' >/dev/null
 
 docker run -d --name "proxy-$$" --network "$NET" \
   -e TRUSTED_PROXY_CIDR="$CLIENT_IP/32" \

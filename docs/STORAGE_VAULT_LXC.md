@@ -253,7 +253,7 @@ Verify before changing the reverse proxy:
 
 ```bash
 curl -fsS "http://${PROXY_BIND:-127.0.0.1}:8080/api/health"
-docker compose -f docker-compose.yml -f docker-compose.vault.yml logs --tail=100 migrate web worker
+docker compose -f docker-compose.yml -f docker-compose.vault.yml logs --tail=100 migrate api web worker
 findmnt /srv/print-data/db /srv/print-data/files
 ```
 

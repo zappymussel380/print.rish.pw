@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- Node.js 24 or newer and pnpm 9 (`corepack enable`)
+- Node.js 24 or newer, Bun 1.4 (<https://bun.sh>), and pnpm 11 (`corepack enable`)
 - Docker and Docker Compose v2 for the hardened slicing worker (optional for UI/API work)
 - The hardened worker container for real slicing; UI/API work can run web-only
 
@@ -56,8 +56,14 @@ Schema changes are new numbered files in `packages/db/migrations/`; see
 
 ## 5. Run web-only development
 
+The API is a separate Bun server; the Next dev server forwards `/api` to it, so
+the browser still sees one origin. Bun reads `.env.local` from its working
+directory, so give the API the same settings:
+
 ```bash
-pnpm --filter @print/web dev
+cp apps/web/.env.local apps/server/.env.local
+pnpm --filter @print/server dev   # API on :3001 (API_DEV_ORIGIN overrides)
+pnpm --filter @print/web dev      # pages on :3000
 ```
 
 - App: <http://localhost:3000>
