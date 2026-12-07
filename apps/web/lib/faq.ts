@@ -1,5 +1,5 @@
 import { cache } from "react";
-import { Prisma, prisma } from "@print/db";
+import { getSettingRow, putSetting } from "@print/db";
 import {
   MATERIAL_IDS,
   buildFaq,
@@ -20,7 +20,7 @@ export const FAQ_KEY = "faq";
 
 export const getFaqSettings = cache(async (): Promise<FaqSettings> => {
   try {
-    const row = await prisma.appSetting.findUnique({ where: { key: FAQ_KEY } });
+    const row = await getSettingRow(FAQ_KEY);
     return normalizeFaqSettings(row?.value ?? null);
   } catch {
     return normalizeFaqSettings(null);
@@ -29,12 +29,8 @@ export const getFaqSettings = cache(async (): Promise<FaqSettings> => {
 
 export async function saveFaqSettings(settings: FaqSettings): Promise<FaqSettings> {
   const normalized = normalizeFaqSettings(settings);
-  const value = normalized as unknown as Prisma.InputJsonObject;
-  await prisma.appSetting.upsert({
-    where: { key: FAQ_KEY },
-    create: { key: FAQ_KEY, value },
-    update: { value },
-  });
+  const value = normalized;
+  await putSetting(FAQ_KEY, value);
   return normalized;
 }
 

@@ -3,12 +3,12 @@ import { Readable } from "node:stream";
 import React from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
+import { insertQuotation, useTestDatabase } from "@print/db/testing";
 
 // Vitest preserves the app's JSX while Next injects this runtime during builds.
 vi.stubGlobal("React", React);
 
 const mocks = vi.hoisted(() => ({
-  findUnique: vi.fn(),
   getQuotationAccessCookie: vi.fn(),
   isAdmin: vi.fn(),
   openPrivateFile: vi.fn(),
@@ -16,14 +16,6 @@ const mocks = vi.hoisted(() => ({
   redirect: vi.fn(),
 }));
 
-vi.mock("@print/db", () => ({
-  prisma: {
-    quotation: {
-      findUnique: mocks.findUnique,
-      findUniqueOrThrow: vi.fn(),
-    },
-  },
-}));
 
 vi.mock("next/navigation", () => ({
   redirect: mocks.redirect,
@@ -58,16 +50,15 @@ const { default: ConfirmationPage } = await import("@/app/quotation/[number]/pag
 
 const number = "RSP-2026-0001";
 const token = "a".repeat(64);
-const quotation = {
-  number,
-  accessToken: `sha256:${createHash("sha256").update(token).digest("hex")}`,
-  accessTokenExpiresAt: new Date("2099-01-01T00:00:00.000Z"),
-  pdfPath: `/private/${number}.pdf`,
-};
-
-beforeEach(() => {
+beforeEach(async () => {
   vi.clearAllMocks();
-  mocks.findUnique.mockResolvedValue(quotation);
+  useTestDatabase();
+  await insertQuotation({
+    number,
+    accessToken: `sha256:${createHash("sha256").update(token).digest("hex")}`,
+    accessTokenExpiresAt: new Date("2099-01-01T00:00:00.000Z"),
+    pdfPath: `/private/${number}.pdf`,
+  });
   mocks.getQuotationAccessCookie.mockResolvedValue("");
   mocks.isAdmin.mockResolvedValue(false);
   mocks.rateLimit.mockResolvedValue({ allowed: true, retryAfterSeconds: 0 });

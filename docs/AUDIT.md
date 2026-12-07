@@ -1,5 +1,10 @@
 # Repository audit and action plan
 
+> **Historical document.** Written while the stack ran PostgreSQL and Redis.
+> Since December 2026 all state is one SQLite file (see [DATABASE.md](DATABASE.md));
+> statements here about database roles, grants, Prisma, BullMQ and Redis
+> describe that earlier design.
+
 Audit performed **2026-07-13** at commit `017c855` by a full manual read of ~90% of
 server-side source, all infra/CI config, and all security docs (React components,
 the PDF template, and marketing pages got lighter structural review). The owner

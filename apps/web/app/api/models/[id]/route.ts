@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { prisma } from "@print/db";
+import { db, modelNotQuoted } from "@print/db";
 import { UUID_RE } from "@print/shared";
 import { guardMutation, jsonError } from "@/lib/api-util";
 import { RATE_LIMITS } from "@/lib/security";
@@ -20,14 +20,20 @@ export async function DELETE(request: NextRequest, ctx: { params: Promise<{ id: 
   const sessionId = await getQuoteSessionId();
   if (!sessionId) return jsonError(401, "NO_SESSION", "No quote session");
 
-  const model = await prisma.uploadedModel.findFirst({
-    where: { id, sessionId },
-  });
+  const model = await db()
+    .selectFrom("UploadedModel")
+    .selectAll()
+    .where("id", "=", id)
+    .where("sessionId", "=", sessionId)
+    .executeTakeFirst();
   if (!model) return jsonError(404, "NOT_FOUND", "Model not found in this session");
-  const { count } = await prisma.uploadedModel.deleteMany({
-    where: { id: model.id, sessionId, items: { none: {} } },
-  });
-  if (count === 0) {
+  const deleted = await db()
+    .deleteFrom("UploadedModel")
+    .where("id", "=", model.id)
+    .where("sessionId", "=", sessionId)
+    .where(modelNotQuoted)
+    .executeTakeFirst();
+  if (Number(deleted.numDeletedRows) === 0) {
     return jsonError(409, "IN_QUOTATION", "Model already belongs to a submitted quotation");
   }
 

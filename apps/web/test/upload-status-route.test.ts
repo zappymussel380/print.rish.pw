@@ -1,4 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { kv } from "@print/db";
+import { useTestDatabase } from "@print/db/testing";
+import { WORKER_HEARTBEAT_KEY } from "@print/shared";
 
 const SESSION_ID = "11111111-1111-4111-8111-111111111111";
 const TICKET = "22222222-2222-4222-8222-222222222222";
@@ -10,7 +13,6 @@ const mocks = vi.hoisted(() => ({
   getIngestCountAhead: vi.fn(),
   rateLimit: vi.fn(),
   clientIp: vi.fn(),
-  redisExists: vi.fn(),
 }));
 
 vi.mock("@/lib/session", () => ({ getQuoteSessionId: mocks.getQuoteSessionId }));
@@ -18,7 +20,6 @@ vi.mock("@/lib/queue", () => ({
   getIngestQueue: vi.fn(() => ({ getJob: mocks.queueGetJob })),
 }));
 vi.mock("@/lib/ingest-queue", () => ({ getIngestCountAhead: mocks.getIngestCountAhead }));
-vi.mock("@/lib/redis", () => ({ redis: { exists: mocks.redisExists } }));
 vi.mock("@/lib/security", () => ({
   RATE_LIMITS: { uploadPoll: { max: 10_000, windowSeconds: 600 } },
   clientIp: mocks.clientIp,
@@ -74,20 +75,22 @@ function context(ticket = TICKET) {
 
 function job(state: string, overrides: Record<string, unknown> = {}) {
   return {
+    id: TICKET,
     data: validData,
-    returnvalue: null,
+    state,
+    returnValue: null,
     failedReason: "sensitive /data/internal/path",
-    getState: vi.fn(async () => state),
     ...overrides,
   };
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.clearAllMocks();
+  useTestDatabase();
+  await kv.kvSet(WORKER_HEARTBEAT_KEY, String(Date.now()), { ttlMs: 30_000 });
   mocks.getQuoteSessionId.mockResolvedValue(SESSION_ID);
   mocks.rateLimit.mockResolvedValue({ allowed: true, retryAfterSeconds: 0 });
   mocks.clientIp.mockReturnValue("127.0.0.1");
-  mocks.redisExists.mockResolvedValue(1);
   mocks.getIngestCountAhead.mockResolvedValue(2);
 });
 
@@ -98,7 +101,7 @@ describe("GET /api/uploads/status/[ticket]", () => {
     const expectedBody = await malformed.json();
     expect(mocks.queueGetJob).not.toHaveBeenCalled();
 
-    mocks.queueGetJob.mockResolvedValueOnce(undefined);
+    mocks.queueGetJob.mockResolvedValueOnce(null);
     const missing = await GET(request() as never, context());
     expect(missing.status).toBe(404);
     await expect(missing.json()).resolves.toEqual(expectedBody);
@@ -128,30 +131,25 @@ describe("GET /api/uploads/status/[ticket]", () => {
       10_000,
       600,
     );
-    expect(mocks.redisExists).toHaveBeenCalledWith("worker:heartbeat");
   });
 
   it("rechecks a waiting ticket that moves active during its position snapshot", async () => {
-    const getState = vi
-      .fn()
-      .mockResolvedValueOnce("waiting")
-      .mockResolvedValueOnce("active");
-    mocks.queueGetJob.mockResolvedValue(job("waiting", { getState }));
+    mocks.queueGetJob.mockResolvedValueOnce(job("waiting")).mockResolvedValueOnce(job("active"));
     mocks.getIngestCountAhead.mockResolvedValue(null);
 
     const response = await GET(request() as never, context());
 
     await expect(response.json()).resolves.toEqual({ status: "processing" });
-    expect(getState).toHaveBeenCalledTimes(2);
+    expect(mocks.queueGetJob).toHaveBeenCalledTimes(2);
   });
 
   it("returns only a validated completed result", async () => {
-    mocks.queueGetJob.mockResolvedValue(job("completed", { returnvalue: validResult }));
+    mocks.queueGetJob.mockResolvedValue(job("completed", { returnValue: validResult }));
     const done = await GET(request() as never, context());
     await expect(done.json()).resolves.toEqual({ status: "done", ...validResult });
 
     mocks.queueGetJob.mockResolvedValue(
-      job("completed", { returnvalue: { ...validResult, internalPath: "/data/private" } }),
+      job("completed", { returnValue: { ...validResult, internalPath: "/data/private" } }),
     );
     const corrupt = await GET(request() as never, context());
     await expect(corrupt.json()).resolves.toEqual({
@@ -163,7 +161,7 @@ describe("GET /api/uploads/status/[ticket]", () => {
     });
   });
 
-  it("returns a worker-classified failure but never raw BullMQ reasons", async () => {
+  it("returns a worker-classified failure but never raw queue reasons", async () => {
     mocks.queueGetJob.mockResolvedValue(
       job("failed", {
         data: {
@@ -202,14 +200,14 @@ describe("GET /api/uploads/status/[ticket]", () => {
     expect(mocks.queueGetJob).not.toHaveBeenCalled();
   });
 
-  it("fails closed with a friendly 503 when Redis is unavailable", async () => {
-    mocks.queueGetJob.mockRejectedValue(new Error("redis://secret@internal unavailable"));
+  it("fails closed with a friendly 503 when the queue is unavailable", async () => {
+    mocks.queueGetJob.mockRejectedValue(new Error("SQLITE_BUSY: database is locked at /data/db/print.sqlite"));
 
     const response = await GET(request() as never, context());
 
     expect(response.status).toBe(503);
     const body = await response.json();
     expect(body).toMatchObject({ error: { code: "INGEST_UNAVAILABLE" } });
-    expect(JSON.stringify(body)).not.toContain("redis://");
+    expect(JSON.stringify(body)).not.toContain("/data/db");
   });
 });

@@ -3,8 +3,17 @@
 # cannot silently create database or upload data on the LXC root filesystem.
 
 services:
+  migrate:
+    volumes:
+      - type: bind
+        source: ${PRINT_DB_DIR:?Set PRINT_DB_DIR to the vault SQLite directory}
+        target: /data/db
+
   web:
     volumes:
+      - type: bind
+        source: ${PRINT_DB_DIR:?Set PRINT_DB_DIR to the vault SQLite directory}
+        target: /data/db
       - type: bind
         source: ${PRINT_UPLOAD_DIR:?Set PRINT_UPLOAD_DIR to the vault uploads directory}
         target: /data/uploads
@@ -15,20 +24,11 @@ services:
   worker:
     volumes:
       - type: bind
+        source: ${PRINT_DB_DIR:?Set PRINT_DB_DIR to the vault SQLite directory}
+        target: /data/db
+      - type: bind
         source: ${PRINT_UPLOAD_DIR:?Set PRINT_UPLOAD_DIR to the vault uploads directory}
         target: /data/uploads
       - type: bind
         source: ${PRINT_PDF_DIR:?Set PRINT_PDF_DIR to the vault PDF directory}
         target: /data/pdfs
-
-  postgres:
-    volumes:
-      - type: bind
-        source: ${PRINT_DB_DIR:?Set PRINT_DB_DIR to the vault PostgreSQL directory}
-        target: /var/lib/postgresql/data
-
-  redis:
-    volumes:
-      - type: bind
-        source: ${PRINT_REDIS_DIR:?Set PRINT_REDIS_DIR to the vault Redis directory}
-        target: /data

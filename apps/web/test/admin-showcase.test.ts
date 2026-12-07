@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { NextRequest } from "next/server";
+import { lastSavedSetting, settingKeys, useTestDatabase } from "@print/db/testing";
 
-const db = vi.hoisted(() => ({ findUnique: vi.fn(), upsert: vi.fn() }));
 const apiUtil = vi.hoisted(() => ({
   requireAdminApi: vi.fn(async (): Promise<Response | null> => null),
   jsonError: (status: number, code: string, message: string) =>
@@ -16,10 +16,6 @@ const storage = vi.hoisted(() => ({
 }));
 const photos = vi.hoisted(() => ({ pruneUnreferencedShowcasePhotos: vi.fn(async () => 0) }));
 
-vi.mock("@print/db", () => ({
-  prisma: { appSetting: { findUnique: db.findUnique, upsert: db.upsert } },
-  Prisma: {},
-}));
 vi.mock("node:fs/promises", () => ({ writeFile: fsMock.writeFile }));
 vi.mock("@/lib/api-util", () => apiUtil);
 vi.mock("@/lib/security", () => ({ assertSameOrigin: () => true }));
@@ -41,8 +37,7 @@ const realPng = () =>
 beforeEach(() => {
   vi.clearAllMocks();
   apiUtil.requireAdminApi.mockResolvedValue(null);
-  db.findUnique.mockResolvedValue(null);
-  db.upsert.mockResolvedValue({});
+  useTestDatabase();
   storage.showcasePath.mockImplementation((id: string, ext: string) => `/data/uploads/showcase/${id}.${ext}`);
 });
 
@@ -56,7 +51,7 @@ describe("/api/admin/showcase", () => {
     expect((await POST(fakeReq())).status).toBe(401);
     expect((await PUT(fakeReq())).status).toBe(401);
     expect(fsMock.writeFile).not.toHaveBeenCalled();
-    expect(db.upsert).not.toHaveBeenCalled();
+    expect(await settingKeys()).toEqual([]);
   });
 
   it("stores an uploaded photo under a server-chosen id", async () => {
@@ -107,9 +102,7 @@ describe("/api/admin/showcase", () => {
     expect(res.status).toBe(200);
     expect(body.prints).toHaveLength(1);
     expect(body.prints[0]).toMatchObject({ id: uuid, caption: "Cable clip" });
-    expect(db.upsert).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { key: "recentPrints" } }),
-    );
+    expect((await lastSavedSetting()).key).toBe("recentPrints");
     expect(photos.pruneUnreferencedShowcasePhotos).toHaveBeenCalledOnce();
   });
 
@@ -119,6 +112,6 @@ describe("/api/admin/showcase", () => {
     const res = await PUT(fakeReq());
 
     expect(res.status).toBe(422);
-    expect(db.upsert).not.toHaveBeenCalled();
+    expect(await settingKeys()).toEqual([]);
   });
 });

@@ -1,13 +1,13 @@
 import { writeFile } from "node:fs/promises";
 import { NextResponse, type NextRequest } from "next/server";
-import { prisma } from "@print/db";
+import { db, findQuotationWithItemRefs } from "@print/db";
 import { ACCENTS, type MaterialId, type SupportMode } from "@print/shared";
 import { jsonError, requireAdminApi } from "@/lib/api-util";
 import { env } from "@/lib/env";
 import { buildAnnexure } from "@/lib/pdf/annexure-data";
 import { renderQuotationPdf } from "@/lib/pdf/quotation-pdf";
 import { getPrinterProfile } from "@/lib/printer";
-import { assertSameOrigin, withRedisLock } from "@/lib/security";
+import { assertSameOrigin, withLock } from "@/lib/security";
 import {
   ensureStorageDirs,
   hasPdfStorageHeadroom,
@@ -32,10 +32,7 @@ export async function POST(request: NextRequest, ctx: { params: Promise<{ id: st
   if (!assertSameOrigin(request)) return jsonError(403, "CSRF", "Cross-origin request rejected");
   const { id } = await ctx.params;
 
-  const quotation = await prisma.quotation.findUnique({
-    where: { id },
-    include: { items: { include: { model: true, sliceResult: true } } },
-  });
+  const quotation = await findQuotationWithItemRefs({ id });
   if (!quotation) return jsonError(404, "NOT_FOUND", "Quotation not found");
 
   const lines = quotation.items.map((item) => ({
@@ -117,7 +114,7 @@ export async function POST(request: NextRequest, ctx: { params: Promise<{ id: st
     }
 
     const path = pdfPath(quotation.number);
-    const persisted = await withRedisLock(
+    const persisted = await withLock(
       "pdf-write",
       async () => {
         if (!(await hasPdfStorageHeadroom(pdf.length + env.storageReserveBytes))) {
@@ -133,7 +130,11 @@ export async function POST(request: NextRequest, ctx: { params: Promise<{ id: st
         // the deletion countdown customers were promised.
         if (quotation.pdfPath !== path) {
           try {
-            await prisma.quotation.update({ where: { id }, data: { pdfPath: path } });
+            await db()
+              .updateTable("Quotation")
+              .set({ pdfPath: path, updatedAt: new Date() })
+              .where("id", "=", id)
+              .execute();
           } catch (err) {
             await removeQuietly(path).catch(() => {});
             throw err;

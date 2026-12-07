@@ -1,6 +1,6 @@
 import { Readable } from "node:stream";
 import { NextResponse, type NextRequest } from "next/server";
-import { prisma } from "@print/db";
+import { findModel } from "@print/db";
 import { UUID_RE } from "@print/shared";
 import { jsonError } from "@/lib/api-util";
 import { getQuoteSessionId, isAdmin } from "@/lib/session";
@@ -15,7 +15,7 @@ export async function GET(_request: NextRequest, ctx: { params: Promise<{ id: st
   const { id } = await ctx.params;
   if (!UUID_RE.test(id)) return jsonError(404, "NOT_FOUND", "No thumbnail");
 
-  const model = await prisma.uploadedModel.findUnique({ where: { id } });
+  const model = await findModel(id);
   if (!model) return jsonError(404, "NOT_FOUND", "No thumbnail");
 
   const sessionId = await getQuoteSessionId();

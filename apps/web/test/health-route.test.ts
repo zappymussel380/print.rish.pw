@@ -1,19 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { closeDatabase, kv, useDatabase } from "@print/db";
+import { useTestDatabase } from "@print/db/testing";
+import { WORKER_HEARTBEAT_KEY } from "@print/shared";
 
 const mocks = vi.hoisted(() => ({
-  queryRaw: vi.fn(),
-  ping: vi.fn(),
-  exists: vi.fn(),
   observe: vi.fn(),
   sendOperatorAlert: vi.fn(),
-}));
-
-vi.mock("@print/db", () => ({
-  prisma: { $queryRaw: mocks.queryRaw },
-}));
-
-vi.mock("@/lib/redis", () => ({
-  redis: { ping: mocks.ping, exists: mocks.exists },
 }));
 
 vi.mock("@/lib/telegram", () => ({
@@ -27,9 +19,7 @@ vi.mock("@/lib/worker-heartbeat-alert", () => ({
 beforeEach(() => {
   vi.clearAllMocks();
   vi.resetModules();
-  mocks.queryRaw.mockResolvedValue([{ ok: 1 }]);
-  mocks.ping.mockResolvedValue("PONG");
-  mocks.exists.mockResolvedValue(1);
+  useTestDatabase();
 });
 
 async function getHealth() {
@@ -37,33 +27,34 @@ async function getHealth() {
   return GET();
 }
 
-describe("health route worker heartbeat observation", () => {
-  it("records a healthy worker without changing the existing response", async () => {
+describe("health route", () => {
+  it("reports a live worker heartbeat", async () => {
+    await kv.kvSet(WORKER_HEARTBEAT_KEY, String(Date.now()), { ttlMs: 30_000 });
     const response = await getHealth();
 
     expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toEqual({ ok: true, db: true, redis: true });
+    await expect(response.json()).resolves.toEqual({ ok: true, db: true, worker: true });
     expect(mocks.observe).toHaveBeenCalledWith(true);
   });
 
-  it("observes a missing heartbeat without making Redis health fail", async () => {
-    mocks.exists.mockResolvedValue(0);
-
+  it("observes a missing or expired heartbeat without failing the web health", async () => {
+    await kv.kvSet(WORKER_HEARTBEAT_KEY, "1", { ttlMs: 1 });
+    await new Promise((r) => setTimeout(r, 5));
     const response = await getHealth();
 
     expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toEqual({ ok: true, db: true, redis: true });
+    await expect(response.json()).resolves.toEqual({ ok: true, db: true, worker: false });
     expect(mocks.observe).toHaveBeenCalledWith(false);
   });
 
-  it("observes Redis unavailability while retaining its existing 503 semantics", async () => {
-    mocks.ping.mockRejectedValue(new Error("redis unavailable"));
-    mocks.exists.mockRejectedValue(new Error("redis unavailable"));
-
+  it("is unavailable when the database can't be queried", async () => {
+    closeDatabase();
+    // A database with no schema: every query fails.
+    useDatabase(":memory:");
     const response = await getHealth();
 
     expect(response.status).toBe(503);
-    await expect(response.json()).resolves.toEqual({ ok: false, db: true, redis: false });
+    await expect(response.json()).resolves.toMatchObject({ ok: false, db: false });
     expect(mocks.observe).toHaveBeenCalledWith(false);
   });
 });

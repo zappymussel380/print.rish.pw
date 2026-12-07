@@ -1,7 +1,7 @@
 # API reference
 
 All handlers use the Node runtime. Mutations require same-origin Fetch Metadata
-or an exact `Origin`; session cookies are `SameSite=Strict`. Redis limits apply
+or an exact `Origin`; session cookies are `SameSite=Strict`. Database-backed rate limits apply
 per observed client IP unless noted. JSON routes stream through endpoint-specific
 byte ceilings, including chunked requests. Errors use
 `{ "error": { "code", "message", … } }`.
@@ -33,7 +33,7 @@ are not retained or returned by the model download endpoint.
 
 Polls an ingest ticket owned by the current quote session. Unknown, expired,
 malformed, and other-session tickets share the same 404. The endpoint validates
-worker results before returning them and never exposes raw BullMQ failure text,
+worker results before returning them and never exposes raw queue failure text,
 paths, session IDs, or another customer's job data.
 
 - queued: `{ status: "queued", position, processorOnline }`
@@ -146,9 +146,10 @@ with a 10-second upstream timeout. Limit: 5/IP/10 minutes.
 
 ### `GET /api/health`
 
-Returns `{ ok, db, redis }`; 200 only when both dependencies respond, otherwise
-503. Checks are coalesced/cached briefly to avoid turning health traffic into a
-database/Redis amplification path.
+Returns `{ ok, db, worker }`; 200 only when the migrated database answers,
+otherwise 503. `worker` reports whether the worker heartbeat is fresh. Checks
+are coalesced/cached briefly to avoid turning health traffic into a database
+amplification path.
 
 ## Showcase
 
@@ -171,7 +172,7 @@ verifies the signed admin session. Sensitive responses are
 private/no-store/noindex.
 
 - `POST /api/admin/login` — `{ password }` (4 KiB), bcrypt checks admitted
-  through a five-second cross-replica Redis lease; limits are 5/IP/15 minutes
+  through a five-second database-held lease; limits are 5/IP/15 minutes
   and 25 syntactically valid failed password checks/15 minutes across all IPs.
   Malformed/oversized input is rejected before that global account budget.
   Successes and attempts that cannot acquire the bcrypt lock are refunded. Sets

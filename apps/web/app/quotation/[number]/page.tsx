@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { Download } from "lucide-react";
-import { prisma } from "@print/db";
+import { findQuotationByNumber, findQuotationWithItems } from "@print/db";
 import {
   buildWhatsAppUrl,
   colourName,
@@ -44,10 +44,7 @@ export default async function ConfirmationPage({
 }) {
   const { number } = await params;
 
-  const access = await prisma.quotation.findUnique({
-    where: { number },
-    select: { accessToken: true, accessTokenExpiresAt: true },
-  });
+  const access = await findQuotationByNumber(number);
   const cookieToken = await getQuotationAccessCookie(number);
 
   if (
@@ -57,10 +54,8 @@ export default async function ConfirmationPage({
     return <QuotationAccessBridge number={number} />;
   }
 
-  const quotation = await prisma.quotation.findUniqueOrThrow({
-    where: { number },
-    include: { items: true },
-  });
+  const quotation = await findQuotationWithItems(access.id);
+  if (!quotation) throw new Error(`Quotation ${number} disappeared`);
 
   const materialsSummary = summariseItems(
     quotation.items.map((i) => ({

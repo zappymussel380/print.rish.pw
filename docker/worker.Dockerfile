@@ -6,7 +6,7 @@
 
 FROM node:24-bookworm-slim@sha256:6f7b03f7c2c8e2e784dcf9295400527b9b1270fd37b7e9a7285cf83b6951452d AS node-runtime
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends openssl ca-certificates \
+    && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
 # ---------- stage 1: fetch + extract OrcaSlicer ----------
@@ -42,8 +42,7 @@ COPY apps/worker/package.json apps/worker/
 RUN pnpm install --frozen-lockfile --filter "@print/worker..."
 COPY packages ./packages
 COPY apps/worker ./apps/worker
-RUN pnpm --filter @print/db generate \
-    && pnpm --filter @print/worker build \
+RUN pnpm --filter @print/worker build \
     && pnpm --filter @print/worker deploy --legacy --prod /opt/worker-app \
     && find /opt/worker-app -type f \( -name '*.test.ts' -o -name '*.test.js' \) -delete \
     && rm -rf /opt/worker-app/test-fixtures /opt/worker-app/src /opt/worker-app/build.mjs
@@ -58,7 +57,7 @@ ENV ORCA_VERSION=${ORCA_VERSION} \
     DEBIAN_FRONTEND=noninteractive
 
 # OrcaSlicer runtime dependencies (GUI toolkit links even in CLI mode) + xvfb
-# for the virtual display, + Node 24 for the BullMQ worker, + OpenCASCADE's
+# for the virtual display, + Node 24 for the queue worker, + OpenCASCADE's
 # DRAW harness (occt-draw) for STEP→STL conversion in the parse sandbox.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates \
@@ -72,8 +71,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libgstreamer-plugins-base1.0-0 \
         locales \
         occt-draw \
-        openssl \
-        redis-tools \
         util-linux \
     && rm -rf /var/lib/apt/lists/* \
     && sed -i 's/# en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen && locale-gen \
@@ -113,9 +110,9 @@ ENV HOME=/tmp/orca-home \
     ORCA_DATADIR=/tmp/orca-data
 RUN groupadd -g 1001 worker \
     && useradd -m -u 1001 -g 1001 worker \
-    && mkdir -p /tmp/orca-home /tmp/orca-data /tmp/xdg /tmp/slice-jobs /data/uploads /data/pdfs \
-    && chown -R worker:worker /tmp/orca-home /tmp/orca-data /tmp/xdg /tmp/slice-jobs /data/uploads /data/pdfs \
-    && chmod 0700 /data/uploads /data/pdfs
+    && mkdir -p /tmp/orca-home /tmp/orca-data /tmp/xdg /tmp/slice-jobs /data/uploads /data/pdfs /data/db \
+    && chown -R worker:worker /tmp/orca-home /tmp/orca-data /tmp/xdg /tmp/slice-jobs /data/uploads /data/pdfs /data/db \
+    && chmod 0700 /data/uploads /data/pdfs /data/db
 
 WORKDIR /app
 COPY --from=app-build /opt/worker-app ./worker
@@ -123,7 +120,7 @@ COPY --from=app-build /opt/worker-app ./worker
 # The trusted orchestrator starts as root with a small capability allowlist. It
 # launches each concurrent Orca through setpriv with a unique uid/gid and no
 # capabilities. Orca receives only a verified private scratch copy, preventing
-# it from reading DB/Redis secrets, the upload vault, or another active job.
+# it from reading the database, the upload vault, or another active job.
 # The worker ships compiled JS (dist/); tsx and other build tooling are
 # intentionally absent from the runtime image.
 # Standalone `docker run` fails closed as the unprivileged worker. The reviewed

@@ -61,7 +61,7 @@ export default tseslint.config(
   {
     files: ["**/test/**/*.ts", "**/*.test.ts"],
     rules: {
-      // Vitest mocks occasionally need to stand in for generated Prisma types.
+      // Vitest mocks occasionally need to stand in for library types.
       "@typescript-eslint/no-explicit-any": "off",
     },
   },

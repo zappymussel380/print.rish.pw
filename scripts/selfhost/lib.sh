@@ -187,7 +187,7 @@ ENV_LAYOUT=(
   "# --- Edge / HTTPS ---"
   APP_ORIGIN PROXY_BIND TRUSTED_PROXY_CIDR EDGE_SUBNET EDGE_CADDY_IP
   TUNNEL_SUBNET TUNNEL_CADDY_IP TUNNEL_CLOUDFLARED_IP CLOUDFLARE_TUNNEL_TOKEN LOCAL_PORT LOCAL_BIND
-  "# --- Database and cache (generated secrets) ---"
+  "# --- Legacy PostgreSQL (read once by the SQLite import, then unused) ---"
   POSTGRES_USER POSTGRES_PASSWORD POSTGRES_DB
   MIGRATION_DATABASE_URL DATABASE_URL WORKER_DATABASE_URL REDIS_PASSWORD
   "# --- App secrets ---"
@@ -196,7 +196,7 @@ ENV_LAYOUT=(
   GOOGLE_MAPS_EMBED_URL RESEND_API_KEY MAIL_TO CONTACT_FROM
   TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID SHIPROCKET_EMAIL SHIPROCKET_PASSWORD SHIPROCKET_PICKUP_PINCODE
   "# --- Sizing ---"
-  MAX_UPLOAD_MB WORKER_CONCURRENCY SELFHOST_WEB_CPUS SELFHOST_WORKER_CPUS SELFHOST_DB_CPUS
+  MAX_UPLOAD_MB WORKER_CONCURRENCY SELFHOST_WEB_CPUS SELFHOST_WORKER_CPUS
   "# --- Printer (profiles generated into .selfhost/profiles) ---"
   PRINTER_MACHINE PRINTER_MULTI_MATERIAL PRINTER_ADVANCED PRINTER_DISPLAY_NAME
 )
@@ -250,6 +250,49 @@ assert_project_is_ours() {
   This installer manages exactly one stack per server and will not touch it."
     fi
   done
+}
+
+# ── One-time: PostgreSQL → SQLite ───────────────────────────────────────────────
+# Installs from before SQLite keep their data in the pgdata volume. Copy it into
+# the SQLite file once. The volume itself is never modified or removed, so the
+# previous version (update.sh --rollback) still finds its database intact.
+PG_CUTOVER_IMAGE="postgres:16-alpine@sha256:57c72fd2a128e416c7fcc499958864df5301e940bca0a56f58fddf30ffc07777"
+postgres_cutover() {
+  local marker="$ROOT_DIR/.selfhost/sqlite-imported" vol pg temp="" dir waited=0 status=0
+  [ -f "$marker" ] && return 0
+  vol=$(docker volume ls -q --filter label=com.docker.compose.project=print \
+    --filter label=com.docker.compose.volume=pgdata 2>/dev/null | head -n1 || true)
+  [ -n "$vol" ] || return 0
+
+  head_line "Moving your data from PostgreSQL to SQLite (one time)"
+  dc stop web worker >/dev/null 2>&1 || true
+  pg=$(docker ps -q --filter label=com.docker.compose.project=print \
+    --filter label=com.docker.compose.service=postgres | head -n1)
+  if [ -z "$pg" ]; then
+    temp="print-pg-cutover"
+    docker rm -f "$temp" >/dev/null 2>&1 || true
+    docker run -d --name "$temp" --network none \
+      -e POSTGRES_USER="${CFG[POSTGRES_USER]:-print_owner}" -e POSTGRES_DB="${CFG[POSTGRES_DB]:-print}" \
+      -e POSTGRES_PASSWORD=unused-existing-cluster \
+      -v "$vol:/var/lib/postgresql/data" "$PG_CUTOVER_IMAGE" >/dev/null || return 1
+    pg=$temp
+    until docker exec "$pg" sh -c 'pg_isready -q -U "$POSTGRES_USER" -d "$POSTGRES_DB"' 2>/dev/null; do
+      [ "$waited" -ge 120 ] && { docker rm -f "$temp" >/dev/null 2>&1; err "The old database did not start."; return 1; }
+      sleep 2; waited=$((waited + 2))
+    done
+  fi
+
+  dir=$(mktemp -d)
+  { "$ROOT_DIR/scripts/pg-export.sh" "$dir" "$pg" \
+      && chown -R 1001:1001 "$dir" \
+      && dc run --rm -T migrate \
+      && dc run --rm -T -v "$dir:/export:ro" --entrypoint node migrate /app/pg-import.mjs /export; } || status=1
+  rm -rf "$dir"
+  [ -n "$temp" ] && docker rm -f "$temp" >/dev/null 2>&1
+  [ "$status" = 0 ] || { err "Copying the data to SQLite failed."; return 1; }
+  mkdir -p "$ROOT_DIR/.selfhost"
+  date -u +%Y-%m-%dT%H:%M:%SZ > "$marker"
+  ok "Data moved to SQLite (the old PostgreSQL volume $vol is kept, untouched)"
 }
 
 # Waits until web and worker report healthy and web answers through the stack.
@@ -453,8 +496,6 @@ apply_env_defaults() {
   cpus=$(nproc 2>/dev/null || echo 2)
   _default() { if [ -z "${CFG[$1]+x}" ]; then CFG[$1]="$2"; changed=0; fi; }
   _default SELFHOST_BRANCH "main"
-  _default POSTGRES_USER "print_owner"
-  _default POSTGRES_DB "print"
   _default MAX_UPLOAD_MB "300"
   _default WORKER_CONCURRENCY "1"
   _default SHIPROCKET_PICKUP_PINCODE ""
@@ -462,7 +503,6 @@ apply_env_defaults() {
   _default PRINTER_MULTI_MATERIAL "0"
   _default SELFHOST_WEB_CPUS "$(( cpus < 2 ? cpus : 2 ))"
   _default SELFHOST_WORKER_CPUS "$(( cpus < 4 ? cpus : 4 ))"
-  _default SELFHOST_DB_CPUS "$(( cpus < 2 ? cpus : 2 ))"
   if [ -n "${CFG[SELFHOST_MODE]:-}" ]; then
     local files; files=$(compose_files_for_mode "${CFG[SELFHOST_MODE]}")
     if [ "${CFG[COMPOSE_FILE]:-}" != "$files" ]; then CFG[COMPOSE_FILE]="$files"; changed=0; fi

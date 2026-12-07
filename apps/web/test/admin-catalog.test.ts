@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { NextRequest } from "next/server";
+import { lastSavedSetting, settingKeys, useTestDatabase } from "@print/db/testing";
 
-const db = vi.hoisted(() => ({ findUnique: vi.fn(), upsert: vi.fn() }));
 const apiUtil = vi.hoisted(() => ({
   requireAdminApi: vi.fn(async (): Promise<Response | null> => null),
   jsonError: (status: number, code: string, message: string) =>
@@ -9,10 +9,6 @@ const apiUtil = vi.hoisted(() => ({
   readJsonBody: vi.fn(),
 }));
 
-vi.mock("@print/db", () => ({
-  prisma: { appSetting: { findUnique: db.findUnique, upsert: db.upsert } },
-  Prisma: {},
-}));
 vi.mock("@/lib/api-util", () => apiUtil);
 vi.mock("@/lib/security", () => ({ assertSameOrigin: () => true }));
 
@@ -21,7 +17,7 @@ const { PUT } = await import("@/app/api/admin/catalog/route");
 const fakeReq = () => ({}) as unknown as NextRequest;
 
 beforeEach(() => {
-  db.upsert.mockReset().mockResolvedValue({});
+  useTestDatabase();
   apiUtil.requireAdminApi.mockReset().mockResolvedValue(null);
   apiUtil.readJsonBody.mockReset();
 });
@@ -33,7 +29,7 @@ describe("PUT /api/admin/catalog", () => {
     );
     const res = await PUT(fakeReq());
     expect(res.status).toBe(401);
-    expect(db.upsert).not.toHaveBeenCalled();
+    expect(await settingKeys()).toEqual([]);
   });
 
   it("normalizes on save: disables a material, drops stray colours, persists", async () => {
@@ -58,10 +54,7 @@ describe("PUT /api/admin/catalog", () => {
     expect(pla.colours.some((c) => c.id === "not-a-real-colour")).toBe(false);
 
     // The stored blob is the cleaned availability (stray colour removed).
-    expect(db.upsert).toHaveBeenCalledTimes(1);
-    const arg = db.upsert.mock.calls[0]![0] as {
-      create: { value: { colours: Record<string, string[]> } };
-    };
+    const arg = { create: await lastSavedSetting() };
     expect(arg.create.value.colours.PLA).toEqual(["royal-blue"]);
   });
 
@@ -86,9 +79,7 @@ describe("PUT /api/admin/catalog", () => {
       "dual-red-gold",
     ]);
 
-    const arg = db.upsert.mock.calls[0]![0] as {
-      create: { value: { materials: Record<string, boolean>; colours: Record<string, string[]> } };
-    };
+    const arg = { create: await lastSavedSetting() };
     expect(arg.create.value.materials.PLA_AESTHETIC).toBe(true);
     expect(arg.create.value.colours.PLA_AESTHETIC).toEqual(["silk-copper", "dual-red-gold"]);
   });
@@ -98,13 +89,12 @@ describe("PUT /api/admin/catalog", () => {
     const res = await PUT(fakeReq());
     expect(res.status).toBe(200);
     expect(((await res.json()) as { layerHeights: number[] }).layerHeights).toEqual([160, 200]);
-    const arg = db.upsert.mock.calls[0]![0] as { create: { value: { layerHeights: number[] } } };
+    const arg = { create: await lastSavedSetting() };
     expect(arg.create.value.layerHeights).toEqual([160, 200]);
 
-    db.upsert.mockClear();
     apiUtil.readJsonBody.mockResolvedValue({ ok: true, value: { materials: { PLA: true }, layerHeights: [] } });
     expect((await PUT(fakeReq())).status).toBe(200);
-    const none = db.upsert.mock.calls[0]![0] as { create: { value: { layerHeights: number[] } } };
+    const none = { create: await lastSavedSetting() };
     expect(none.create.value.layerHeights).toEqual([120, 160, 200]);
   });
 
@@ -131,9 +121,7 @@ describe("PUT /api/admin/catalog", () => {
     expect(abs.colours).toEqual([
       { id: "custom-abs-signal-orange", name: "Signal Orange", hex: "#FF6A00", custom: true, enabled: true },
     ]);
-    const arg = db.upsert.mock.calls[0]![0] as {
-      create: { value: { customColours: unknown[]; colours: Record<string, string[]> } };
-    };
+    const arg = { create: await lastSavedSetting() };
     expect(arg.create.value.customColours).toHaveLength(1);
     expect(arg.create.value.colours.ABS).toEqual(["custom-abs-signal-orange"]);
   });
@@ -146,7 +134,7 @@ describe("PUT /api/admin/catalog", () => {
     });
     const res = await PUT(fakeReq());
     expect(res.status).toBe(422);
-    expect(db.upsert).not.toHaveBeenCalled();
+    expect(await settingKeys()).toEqual([]);
   });
 
   it("keeps a maximal save (every colour on, every custom slot used) under the 64 KiB body cap", async () => {

@@ -5,11 +5,10 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 
 const appOrigin = process.env.APP_ORIGIN;
-const databaseUrl = process.env.DATABASE_URL;
-const redisUrl = process.env.REDIS_URL;
+const databasePath = process.env.DATABASE_PATH;
 
-if (!appOrigin || !databaseUrl || !redisUrl) {
-  throw new Error("APP_ORIGIN, DATABASE_URL, and REDIS_URL are required for the API flow test");
+if (!appOrigin || !databasePath) {
+  throw new Error("APP_ORIGIN and DATABASE_PATH are required for the API flow test");
 }
 const origin = new URL(appOrigin);
 const loopbackHosts = new Set(["127.0.0.1", "localhost", "[::1]"]);
@@ -24,22 +23,9 @@ if (
 ) {
   throw new Error("The API flow test is restricted to a loopback HTTP APP_ORIGIN");
 }
-const databaseConnection = new URL(databaseUrl);
-const database = databaseConnection.pathname.replace(/^\//, "");
-if (
-  !["postgres:", "postgresql:"].includes(databaseConnection.protocol) ||
-  !loopbackHosts.has(databaseConnection.hostname) ||
-  !database.endsWith("_integration")
-) {
-  throw new Error("The API flow test requires a loopback, disposable *_integration database");
-}
-const redisConnection = new URL(redisUrl);
-if (
-  !["redis:", "rediss:"].includes(redisConnection.protocol) ||
-  !loopbackHosts.has(redisConnection.hostname) ||
-  redisConnection.pathname !== "/1"
-) {
-  throw new Error("The API flow test requires loopback Redis database 1");
+// The server under test must use a disposable database, never the production file.
+if (!/(^|\/)[^/]*integration[^/]*\.sqlite$/.test(databasePath) || databasePath.startsWith("/data/")) {
+  throw new Error("The API flow test requires a disposable *integration*.sqlite DATABASE_PATH outside /data");
 }
 if (process.env.STUB_SLICER !== "true") {
   throw new Error("The API flow test requires STUB_SLICER=true");

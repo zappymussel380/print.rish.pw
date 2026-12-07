@@ -1,6 +1,6 @@
 import { Readable } from "node:stream";
 import { NextResponse, type NextRequest } from "next/server";
-import { prisma } from "@print/db";
+import { findQuotationByNumber } from "@print/db";
 import { jsonError } from "@/lib/api-util";
 import { getQuotationAccessCookie, quotationAccessMatches } from "@/lib/quotation-access";
 import { RATE_LIMITS, clientIp, rateLimit } from "@/lib/security";
@@ -38,7 +38,7 @@ export async function GET(request: NextRequest, ctx: { params: Promise<{ number:
   const notFound = () => jsonError(404, "NOT_FOUND", "Quotation not found");
 
   const quotation = NUMBER_RE.test(number)
-    ? await prisma.quotation.findUnique({ where: { number } })
+    ? await findQuotationByNumber(number)
     : null;
   const admin = await isAdmin();
 

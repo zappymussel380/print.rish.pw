@@ -4,8 +4,8 @@ import { join } from "node:path";
 import { unzipSync } from "fflate";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { NextRequest } from "next/server";
-
-const db = vi.hoisted(() => ({ findUnique: vi.fn() }));
+import { db } from "@print/db";
+import { insertItem, insertModel, insertQuotation, useTestDatabase } from "@print/db/testing";
 
 const opened = vi.hoisted(
   () => [] as Array<{ path: string; handle: { close: ReturnType<typeof vi.fn> } }>,
@@ -20,7 +20,6 @@ const storage = vi.hoisted(() => ({
 
 const requireAdminApi = vi.hoisted(() => vi.fn(async (): Promise<Response | null> => null));
 
-vi.mock("@print/db", () => ({ prisma: { quotation: { findUnique: db.findUnique } } }));
 vi.mock("@/lib/storage", () => storage);
 vi.mock("@/lib/env", () => ({ env: { maxUploadBytes: 250 * 1024 * 1024 } }));
 vi.mock("@/lib/api-util", async (importOriginal) => {
@@ -72,6 +71,23 @@ const quotation = {
   ],
 };
 
+interface FakeQuotation {
+  id: string;
+  number: string;
+  items: { modelId: string; model: { id: string; originalName: string; format: string; sourceFormat?: string; sizeBytes: number; storedPath: string | null } }[];
+}
+
+/** Make `q` the only quotation in the database, with its models and items. */
+async function setQuotation(q: FakeQuotation) {
+  await db().deleteFrom("Quotation").execute();
+  await db().deleteFrom("UploadedModel").execute();
+  await insertQuotation({ id: q.id, number: q.number });
+  for (const { model } of q.items) {
+    await insertModel({ ...model, storedPath: model.storedPath ?? "" });
+    await insertItem({ quotationId: q.id, modelId: model.id });
+  }
+}
+
 function request(): NextRequest {
   return new Request(`https://print.rish.pw/api/admin/quotations/${QUOTE_ID}/zip`) as NextRequest;
 }
@@ -101,10 +117,11 @@ describe("admin quotation ZIP download", () => {
     await rm(dir, { recursive: true, force: true });
   });
 
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.clearAllMocks();
     opened.length = 0;
-    db.findUnique.mockResolvedValue(quotation);
+    useTestDatabase();
+    await setQuotation(quotation);
     requireAdminApi.mockResolvedValue(null);
     storage.openPrivateFile.mockImplementation(async (path: string) => {
       const real = join(dir, path.replace(/^(MODELDIR|PDFDIR)\//, ""));
@@ -118,7 +135,7 @@ describe("admin quotation ZIP download", () => {
   });
 
   it("includes the original STEP source beside the converted mesh", async () => {
-    db.findUnique.mockResolvedValue({
+    await setQuotation({
       id: QUOTE_ID,
       number: "RSP-2026-0002",
       items: [
@@ -187,7 +204,7 @@ describe("admin quotation ZIP download", () => {
   });
 
   it("lists unavailable files in MISSING_FILES.txt instead of failing", async () => {
-    db.findUnique.mockResolvedValue({
+    await setQuotation({
       ...quotation,
       items: [
         item("model-1", "part.stl", "stl", "stored"),
@@ -233,11 +250,11 @@ describe("admin quotation ZIP download", () => {
     const response = await GET(request(), ctx);
 
     expect(response.status).toBe(401);
-    expect(db.findUnique).not.toHaveBeenCalled();
+    expect(storage.openPrivateFile).not.toHaveBeenCalled();
   });
 
   it("returns a uniform 404 for an unknown quotation", async () => {
-    db.findUnique.mockResolvedValue(null);
+    await db().deleteFrom("Quotation").execute();
 
     const response = await GET(request(), ctx);
 
@@ -250,13 +267,13 @@ describe("admin quotation ZIP download", () => {
     });
 
     expect(response.status).toBe(404);
-    expect(db.findUnique).not.toHaveBeenCalled();
+    expect(storage.openPrivateFile).not.toHaveBeenCalled();
   });
 
   it("closes every open handle when the download is cancelled", async () => {
     const big = Buffer.alloc(4 * 1024 * 1024, 7);
     await writeFile(join(dir, "model-big.stl"), big);
-    db.findUnique.mockResolvedValue({
+    await setQuotation({
       ...quotation,
       items: [item("model-big", "big.stl", "stl", "stored")],
     });

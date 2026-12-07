@@ -360,7 +360,6 @@ curl -fsSL https://raw.githubusercontent.com/zappymussel380/print.rish.pw/main/i
 | `PS_CONFIRM_RESEND` + `PS_RESEND_KEY`, `PS_MAIL_TO`, `PS_CONTACT_FROM_EMAIL` | Contact-form email |
 | `PS_CONFIRM_SHIPROCKET` + `PS_SHIPROCKET_EMAIL`, `PS_SHIPROCKET_PASSWORD`, `PS_PINCODE` | Shiprocket |
 | `PS_CONFIRM_TELEGRAM` + `PS_TELEGRAM_TOKEN`, `PS_TELEGRAM_CHAT` | Telegram alerts |
-| `PS_EXISTING_DATA` | Only asked when the server still has a database from an earlier install: `keep` (default) or `delete` (also needs `PS_CONFIRM_DELETE_TEXT=DELETE`) |
 
 ## Where things live
 
@@ -395,23 +394,12 @@ docker compose restart web
   HTTP. Open it at `https://<your domain>` instead; signing in to admin only
   works there too. If the domain itself shows Cloudflare's 502 page, check the
   tunnel's public hostname: service type must be **HTTP**, not HTTPS.
-- **`migrate` fails with `P1000: Authentication failed … for print_owner`.**
-  The server still has the database of an earlier install (Postgres logs
-  "Skipping initialization"), and that database uses the password from the
-  earlier `.env`. Run `sudo ./install.sh` again from the install folder: it
-  asks whether to keep that data or delete it. With an installer older than
-  this check, you can keep the data by switching it to the current password,
-  then running the installer again:
-
-  ```bash
-  docker compose up -d postgres
-  docker compose exec -T postgres sh <<'EOF'
-  psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
-    -c "ALTER ROLE \"$POSTGRES_USER\" WITH PASSWORD '$POSTGRES_PASSWORD'"
-  EOF
-  ```
-
-  Or delete that data (database, uploads and PDFs) with `docker compose down -v`.
+- **Updating from a version before SQLite (December 2026).** The first
+  `update.sh` run on the new version copies the PostgreSQL data into SQLite
+  once, verifies every row, and keeps the old `print_pgdata` volume untouched,
+  so `sudo ./update.sh --rollback` still works. If the copy fails, the update
+  rolls back by itself and nothing is lost. Details and the manual steps are in
+  [DATABASE.md](DATABASE.md#moving-from-postgresql-one-time-december-2026).
 
 ## For the maintainer: shipping updates to self-hosters
 

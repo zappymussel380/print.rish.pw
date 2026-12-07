@@ -1,5 +1,5 @@
 import { cache } from "react";
-import { type Prisma, prisma } from "@print/db";
+import { getSettingRow, putSetting } from "@print/db";
 import { normalizeShippingSettings, type ShippingAdminView, type ShippingSettings } from "@print/shared";
 import { env } from "./env";
 import { openSecret } from "./secret-box";
@@ -25,7 +25,7 @@ export interface ShippingConfig {
 
 /** What admin → Shipping saved, or null when it never has. */
 export async function getStoredShipping(): Promise<ShippingSettings | null> {
-  const row = await prisma.appSetting.findUnique({ where: { key: SHIPPING_KEY } });
+  const row = await getSettingRow(SHIPPING_KEY);
   return normalizeShippingSettings(row?.value ?? null);
 }
 
@@ -89,10 +89,6 @@ export function toAdminView(config: ShippingConfig): ShippingAdminView {
 }
 
 export async function saveShipping(settings: ShippingSettings): Promise<void> {
-  const value = settings as unknown as Prisma.InputJsonObject;
-  await prisma.appSetting.upsert({
-    where: { key: SHIPPING_KEY },
-    create: { key: SHIPPING_KEY, value },
-    update: { value },
-  });
+  const value = settings;
+  await putSetting(SHIPPING_KEY, value);
 }

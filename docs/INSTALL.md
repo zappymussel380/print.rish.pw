@@ -3,7 +3,7 @@
 ## Prerequisites
 
 - Node.js 24 or newer and pnpm 9 (`corepack enable`)
-- Docker and Docker Compose v2 for Postgres/Redis
+- Docker and Docker Compose v2 for the hardened slicing worker (optional for UI/API work)
 - The hardened worker container for real slicing; UI/API work can run web-only
 
 ## 1. Install dependencies
@@ -12,14 +12,11 @@
 pnpm install --frozen-lockfile
 ```
 
-## 2. Start development services
+## 2. Database
 
-```bash
-docker compose -f docker-compose.dev.yml up -d
-```
-
-This exposes Postgres only on `127.0.0.1:5433` and Redis only on
-`127.0.0.1:6380`.
+There is no database service to start: the app uses one SQLite file, created by
+the migrate step below. Pick a path outside the repository's tracked files, for
+example `./.data/print.sqlite` (git-ignored).
 
 ## 3. Configure the web app
 
@@ -28,8 +25,7 @@ Next loads environment files from `apps/web`, so create
 
 ```dotenv
 APP_ORIGIN=http://localhost:3000
-DATABASE_URL=postgresql://print:print@localhost:5433/print
-REDIS_URL=redis://localhost:6380
+DATABASE_PATH=/absolute/path/to/print.rish.pw/.data/print.sqlite
 SESSION_SECRET=<output-of-openssl-rand-hex-32>
 ADMIN_PASSWORD_HASH=<single-dollar-bcrypt-hash>
 ```
@@ -52,12 +48,11 @@ Optional business/provider variables are listed in [ENV.md](ENV.md).
 ## 4. Apply migrations
 
 ```bash
-DATABASE_URL=postgresql://print:print@localhost:5433/print \
-  pnpm --filter @print/db migrate:dev
+DATABASE_PATH=$PWD/.data/print.sqlite pnpm db:migrate
 ```
 
-Development uses one database owner for convenience. Production uses the
-separate migration/web/worker roles described in [DEPLOYMENT.md](DEPLOYMENT.md).
+Schema changes are new numbered files in `packages/db/migrations/`; see
+[DATABASE.md](DATABASE.md#migrations).
 
 ## 5. Run web-only development
 
@@ -86,8 +81,7 @@ Then use the private compose proxy on port 8080. See
 CI also drives the complete HTTP funnel with a source-run worker and fixed
 synthetic measurements. `STUB_SLICER=true` is restricted to an explicit
 development/test process, is refused in production, and must point only at
-disposable integration PostgreSQL/Redis stores because its rows share the
-normal slice cache. It is not a substitute for a real Orca smoke test.
+a disposable database file because its rows share the normal slice cache. It is not a substitute for a real Orca smoke test.
 
 ## Useful commands
 

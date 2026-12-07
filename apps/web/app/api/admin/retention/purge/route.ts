@@ -33,16 +33,15 @@ export async function POST(request: NextRequest) {
   if (!parsed.success) return jsonError(422, "BAD_DAYS", "Pick 1 to 3650 days.");
   try {
     const queue = getMaintenanceQueue();
-    // The fixed job id keeps it to one purge at a time, but BullMQ silently
-    // ignores an add whose id still exists — and a failed purge is kept for
-    // inspection. Clear a finished one first, or every later purge is a no-op.
+    // The fixed job id keeps it to one purge at a time, but adding an id that
+    // still exists is a no-op — and a failed purge is kept for inspection.
+    // Clear a finished one first, or every later purge is a no-op.
     const previous = await queue.getJob(PURGE_JOB_ID);
     if (previous) {
-      const state = await previous.getState();
-      if (["active", "waiting", "delayed", "prioritized", "waiting-children"].includes(state)) {
+      if (previous.state === "active" || previous.state === "waiting") {
         return jsonError(409, "PURGE_RUNNING", "A purge is already running. Check again in a minute.");
       }
-      await previous.remove();
+      await queue.remove(PURGE_JOB_ID);
     }
     await queue.add("purge", { kind: "purge", olderThanDays: parsed.data.olderThanDays }, { jobId: PURGE_JOB_ID });
   } catch {

@@ -1,7 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
-import { Prisma, prisma, type Quotation } from "@print/db";
+import { findSessionModel, findSliceByKey, json, modelNotQuoted, newId, transaction, db, type Quotation } from "@print/db";
 import {
   ACCENTS,
   assertConfigAvailable,
@@ -36,7 +36,7 @@ import {
   RATE_LIMITS,
   releaseRateLimitReservation,
   reserveRateLimit,
-  withRedisLock,
+  withLock,
 } from "@/lib/security";
 import { getQuoteSessionId } from "@/lib/session";
 import { verifyEstimateToken } from "@/lib/shipping";
@@ -131,7 +131,7 @@ async function postQuotation(request: NextRequest) {
     }
     seenModels.add(modelId);
 
-    const model = await prisma.uploadedModel.findFirst({ where: { id: modelId, sessionId } });
+    const model = await findSessionModel(modelId, sessionId);
     if (!model) return jsonError(404, "MODEL_NOT_FOUND", "A model in your quote was not found");
     if (model.submittedAt) {
       return jsonError(409, "MODEL_ALREADY_SUBMITTED", "A model in this quote was already submitted");
@@ -144,18 +144,11 @@ async function postQuotation(request: NextRequest) {
       return jsonError(422, available.code, available.message);
     }
 
-    const slice = await prisma.sliceResult.findUnique({
-      where: {
-        fileHash_settingsKey: {
-          fileHash: model.fileHash,
-          settingsKey: sliceArtifactKey(
+    const slice = await findSliceByKey(model.fileHash, sliceArtifactKey(
             model.format as "stl" | "3mf" | "obj" | "amf",
             normalizedConfig,
             printerId,
-          ),
-        },
-      },
-    });
+          ));
     if (!slice || slice.status !== "DONE" || slice.filamentGrams == null) {
       return jsonError(409, "NOT_SLICED", `"${model.originalName}" still needs slicing`);
     }
@@ -277,24 +270,31 @@ async function postQuotation(request: NextRequest) {
   const { quotationPrefix } = await getSiteProfile();
   let created: Quotation;
   try {
-    created = await prisma.$transaction(async (tx) => {
+    created = await transaction(async (tx) => {
       // Claim every model in the same transaction as the quotation. This
-      // conditional update is the cross-replica/concurrent replay boundary:
-      // only one request can transition all rows to submitted.
-      const claimed = await tx.uploadedModel.updateMany({
-        where: {
-          id: { in: entries.map((entry) => entry.modelId) },
-          sessionId,
-          submittedAt: null,
-          items: { none: {} },
-        },
-        data: { submittedAt: new Date() },
-      });
-      if (claimed.count !== entries.length) throw new CheckoutConflictError();
+      // conditional update is the concurrent replay boundary: only one request
+      // can transition all rows to submitted.
+      const claimed = await tx
+        .updateTable("UploadedModel")
+        .set({ submittedAt: new Date() })
+        .where(
+          "id",
+          "in",
+          entries.map((entry) => entry.modelId),
+        )
+        .where("sessionId", "=", sessionId)
+        .where("submittedAt", "is", null)
+        .where(modelNotQuoted)
+        .executeTakeFirst();
+      if (Number(claimed.numUpdatedRows) !== entries.length) throw new CheckoutConflictError();
 
       const number = await nextQuotationNumber(tx, quotationPrefix);
-      return tx.quotation.create({
-        data: {
+      const quotationId = newId();
+      const now = new Date();
+      const quotation = await tx
+        .insertInto("Quotation")
+        .values({
+          id: quotationId,
           number,
           accessToken: access.verifier,
           accessTokenExpiresAt: access.expiresAt,
@@ -312,7 +312,9 @@ async function postQuotation(request: NextRequest) {
           roundOffPaise,
           ...(tax.enabled ? { taxRateBp: tax.rateBp, taxHsn: tax.hsn, taxGstin: tax.gstin } : {}),
           estimatedCompletion: completion,
-          pricingSnapshot: {
+          createdAt: now,
+          updatedAt: now,
+          pricingSnapshot: json({
             catalog,
             breakdown,
             shipping:
@@ -322,12 +324,19 @@ async function postQuotation(request: NextRequest) {
             tax: tax.enabled ? { rateBp: tax.rateBp, hsn: tax.hsn, gstin: tax.gstin, amountPaise: taxPaise } : null,
             roundOffPaise,
             generatedAt: new Date().toISOString(),
-          } as unknown as Prisma.InputJsonValue,
-          items: {
-            create: breakdown.lines.map((line, i) => {
-              const e = entries[i]!;
-              return {
-                modelId: e.modelId,
+          }),
+        })
+        .returningAll()
+        .executeTakeFirstOrThrow();
+      await tx
+        .insertInto("QuotationItem")
+        .values(
+          breakdown.lines.map((line, i) => {
+            const e = entries[i]!;
+            return {
+              id: newId(),
+              quotationId,
+              modelId: e.modelId,
                 sliceResultId: e.sliceResultId,
                 material: e.config.material,
                 colour: e.config.colour,
@@ -343,12 +352,15 @@ async function postQuotation(request: NextRequest) {
                 electricityPaise: line.electricityPaise,
                 maintenancePaise: line.maintenancePaise,
                 subtotalPaise: line.subtotalPaise,
-              };
-            }),
-          },
-          history: { create: { toStatus: "PENDING", note: "Quotation submitted" } },
-        },
-      });
+            };
+          }),
+        )
+        .execute();
+      await tx
+        .insertInto("StatusHistory")
+        .values({ id: newId(), quotationId, toStatus: "PENDING", note: "Quotation submitted", createdAt: now })
+        .execute();
+      return quotation;
     });
   } catch (err) {
     if (globalLimit.member) {
@@ -367,12 +379,24 @@ async function postQuotation(request: NextRequest) {
     await ensureStorageDirs();
     // Annexure pages need geometry + slicer detail beyond what `entries`
     // retained; a missing row or thumbnail degrades that page, never the PDF.
-    const modelRows = await prisma.uploadedModel.findMany({
-      where: { id: { in: entries.map((e) => e.modelId) } },
-    });
-    const sliceRows = await prisma.sliceResult.findMany({
-      where: { id: { in: entries.map((e) => e.sliceResultId) } },
-    });
+    const modelRows = await db()
+      .selectFrom("UploadedModel")
+      .selectAll()
+      .where(
+        "id",
+        "in",
+        entries.map((e) => e.modelId),
+      )
+      .execute();
+    const sliceRows = await db()
+      .selectFrom("SliceResult")
+      .selectAll()
+      .where(
+        "id",
+        "in",
+        entries.map((e) => e.sliceResultId),
+      )
+      .execute();
     const modelsById = new Map(modelRows.map((m) => [m.id, m]));
     const slicesById = new Map(sliceRows.map((r) => [r.id, r]));
     const annexures = (
@@ -448,7 +472,7 @@ async function postQuotation(request: NextRequest) {
     });
     if (pdf.length > MAX_PDF_BYTES) throw new Error("Generated quotation PDF exceeds the size limit");
     const path = pdfPath(created.number);
-    const persisted = await withRedisLock(
+    const persisted = await withLock(
       "pdf-write",
       async () => {
         if (!(await hasPdfStorageHeadroom(pdf.length + env.storageReserveBytes))) {
@@ -456,7 +480,11 @@ async function postQuotation(request: NextRequest) {
         }
         await writeFile(path, pdf, { flag: "wx", mode: 0o600 });
         try {
-          await prisma.quotation.update({ where: { id: created.id }, data: { pdfPath: path } });
+          await db()
+            .updateTable("Quotation")
+            .set({ pdfPath: path, updatedAt: new Date() })
+            .where("id", "=", created.id)
+            .execute();
         } catch (err) {
           await removeQuietly(path).catch(() => {});
           throw err;

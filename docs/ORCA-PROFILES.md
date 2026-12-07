@@ -148,6 +148,6 @@ Only deploy after updating the pinned AppImage SHA-256 and cache pipeline
 version as well.
 
 The CI HTTP funnel deliberately uses fixed synthetic measurements to test the
-upload, BullMQ, checkout, and PDF integration without downloading Orca. It does
+upload, job queue, checkout, and PDF integration without downloading Orca. It does
 not exercise profiles or toolpaths and never replaces this real calibration
 cube smoke/upgrade gate.

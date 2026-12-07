@@ -6,7 +6,7 @@ import {
   RATE_LIMITS,
   releaseRateLimitReservation,
   reserveRateLimit,
-  withRedisLock,
+  withLock,
 } from "@/lib/security";
 import { createAdminSession } from "@/lib/session";
 
@@ -58,7 +58,7 @@ export async function POST(request: NextRequest) {
 
   // bcryptjs is intentionally expensive and CPU-bound. Serialize verifications
   // across replicas so a distributed source cannot run many hashes in parallel.
-  const ok = await withRedisLock(
+  const ok = await withLock(
     "admin-password-verify",
     () => bcrypt.compare(password, env.adminPasswordHash).catch(() => false),
     { leaseMs: 5_000, waitMs: 1_000 },

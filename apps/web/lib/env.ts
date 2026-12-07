@@ -60,47 +60,6 @@ function appOrigin(): string {
   return url.origin;
 }
 
-function redisUrl(): string {
-  const raw = process.env.REDIS_URL;
-  if (!raw && isProduction) throw new Error("Missing required environment variable REDIS_URL");
-  let url: URL;
-  try {
-    url = new URL(raw ?? "redis://localhost:6379");
-  } catch {
-    throw new Error("REDIS_URL must be a valid Redis URL");
-  }
-  if (!["redis:", "rediss:"].includes(url.protocol)) throw new Error("REDIS_URL must use redis:// or rediss://");
-  const password = decodeURIComponent(url.password);
-  if (
-    isProduction &&
-    (Buffer.byteLength(password, "utf8") < 32 || PLACEHOLDER_RE.test(password))
-  ) {
-    throw new Error("REDIS_URL must include a non-placeholder password of at least 32 bytes in production");
-  }
-  return url.toString();
-}
-
-function databaseUrl(): string {
-  const raw = required("DATABASE_URL");
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    throw new Error("DATABASE_URL must be a valid PostgreSQL URL");
-  }
-  if (!["postgres:", "postgresql:"].includes(url.protocol)) {
-    throw new Error("DATABASE_URL must use postgresql://");
-  }
-  const password = decodeURIComponent(url.password);
-  if (
-    isProduction &&
-    (Buffer.byteLength(password, "utf8") < 32 || PLACEHOLDER_RE.test(password))
-  ) {
-    throw new Error("DATABASE_URL must include a non-placeholder password of at least 32 bytes in production");
-  }
-  return raw;
-}
-
 function bcryptHash(): string {
   const value = required("ADMIN_PASSWORD_HASH");
   const match = /^\$2[aby]\$(\d{2})\$[./A-Za-z0-9]{53}$/.exec(value);
@@ -119,12 +78,6 @@ function int(name: string, fallback: number): number {
 const HARD_MAX_UPLOAD_MB = 300;
 
 export const env = {
-  get databaseUrl() {
-    return databaseUrl();
-  },
-  get redisUrl() {
-    return redisUrl();
-  },
   get sessionSecret() {
     return secret("SESSION_SECRET");
   },

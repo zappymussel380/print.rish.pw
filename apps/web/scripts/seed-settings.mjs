@@ -8,8 +8,8 @@
 // are accepted. Values are stored as-is — the app normalises every setting on
 // read, so a malformed value degrades to the defaults instead of breaking a
 // page. `--if-missing` leaves any existing row alone (an admin's edits win).
-// Values reach psql as variables, never interpolated into SQL text.
-import { spawnSync } from "node:child_process";
+// Values are bound parameters, never interpolated into SQL text.
+import { DatabaseSync } from "node:sqlite";
 
 const ALLOWED = new Set(["siteProfile", "pricing", "catalogAvailability", "faq"]);
 const MAX_INPUT_BYTES = 256 * 1024;
@@ -53,36 +53,16 @@ for (const [key, value] of Object.entries(settings)) {
   }
 }
 
-const url = new URL(process.env.DATABASE_URL ?? "");
-const pgEnv = {
-  ...process.env,
-  PGHOST: url.hostname,
-  PGPORT: url.port || "5432",
-  PGDATABASE: decodeURIComponent(url.pathname.slice(1)),
-  PGUSER: decodeURIComponent(url.username),
-  PGPASSWORD: decodeURIComponent(url.password),
-  PGCONNECT_TIMEOUT: "10",
-};
-const sslMode = url.searchParams.get("sslmode");
-if (sslMode) pgEnv.PGSSLMODE = sslMode;
-
+const database = new DatabaseSync(process.env.DATABASE_PATH || "/data/db/print.sqlite");
+database.exec("PRAGMA busy_timeout = 5000");
 const conflict = ifMissing
   ? `DO NOTHING`
-  : `DO UPDATE SET value = EXCLUDED.value, "updatedAt" = now()`;
-
+  : `DO UPDATE SET "value" = excluded."value", "updatedAt" = excluded."updatedAt"`;
+const upsert = database.prepare(
+  `INSERT INTO "AppSetting" ("key", "value", "updatedAt") VALUES (?, ?, ?) ON CONFLICT ("key") ${conflict}`,
+);
 for (const [key, value] of Object.entries(settings)) {
-  const sql = `INSERT INTO "AppSetting" (key, value, "updatedAt")
-VALUES (:'key', :'value'::jsonb, now())
-ON CONFLICT (key) ${conflict};\n`;
-  const result = spawnSync(
-    "psql",
-    ["--no-psqlrc", "--set", "ON_ERROR_STOP=1", "--quiet", "--set", `key=${key}`, "--set", `value=${JSON.stringify(value)}`],
-    { env: pgEnv, input: sql, stdio: ["pipe", "ignore", "inherit"] },
-  );
-  if (result.error) throw result.error;
-  if (result.status !== 0) {
-    console.error(`seed-settings: writing ${key} failed (psql status ${result.status})`);
-    process.exit(1);
-  }
+  upsert.run(key, JSON.stringify(value), Date.now());
   console.log(`[seed-settings] ${key} ${ifMissing ? "seeded if missing" : "written"}`);
 }
+database.close();

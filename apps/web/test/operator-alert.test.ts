@@ -1,14 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { closeDatabase, kv, useDatabase } from "@print/db";
+import { useTestDatabase } from "@print/db/testing";
 
 const mocks = vi.hoisted(() => ({
-  state: {
-    redisDown: false,
-    expirations: new Map<string, number>(),
-    counters: new Map<string, number>(),
-  },
-  set: vi.fn(),
-  incr: vi.fn(),
-  getdel: vi.fn(),
   fetch: vi.fn(),
   info: vi.fn(),
   warn: vi.fn(),
@@ -26,14 +20,6 @@ vi.mock("@/lib/logger", () => ({
   logger: { info: mocks.info, warn: mocks.warn },
 }));
 
-vi.mock("@/lib/redis", () => ({
-  redis: {
-    set: mocks.set,
-    incr: mocks.incr,
-    getdel: mocks.getdel,
-  },
-}));
-
 async function sender() {
   return import("@/lib/telegram");
 }
@@ -49,31 +35,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-07-13T10:00:00Z"));
-  mocks.state.redisDown = false;
-  mocks.state.expirations.clear();
-  mocks.state.counters.clear();
-
-  mocks.set.mockImplementation(
-    async (key: string, _value: string, _mode: string, ttlSeconds: number) => {
-      if (mocks.state.redisDown) throw new Error("redis unavailable");
-      const expiresAt = mocks.state.expirations.get(key) ?? 0;
-      if (expiresAt > Date.now()) return null;
-      mocks.state.expirations.set(key, Date.now() + ttlSeconds * 1000);
-      return "OK";
-    },
-  );
-  mocks.incr.mockImplementation(async (key: string) => {
-    if (mocks.state.redisDown) throw new Error("redis unavailable");
-    const value = (mocks.state.counters.get(key) ?? 0) + 1;
-    mocks.state.counters.set(key, value);
-    return value;
-  });
-  mocks.getdel.mockImplementation(async (key: string) => {
-    if (mocks.state.redisDown) throw new Error("redis unavailable");
-    const value = mocks.state.counters.get(key);
-    mocks.state.counters.delete(key);
-    return value === undefined ? null : String(value);
-  });
+  useTestDatabase();
   mocks.fetch.mockResolvedValue(new Response(null, { status: 200 }));
   vi.stubGlobal("fetch", mocks.fetch);
 });
@@ -114,7 +76,7 @@ describe("operator alerts", () => {
     ]);
 
     expect(mocks.fetch).toHaveBeenCalledTimes(1);
-    expect(mocks.incr).toHaveBeenCalledTimes(3);
+    expect(await kv.kvGet("operator-alert-suppressed:quotation_pdf_failure")).toBe("3");
 
     await vi.advanceTimersByTimeAsync(15 * 60 * 1000 + 1);
     await sendOperatorAlert("quotation_pdf_failure", "PDF generation failed again.");
@@ -134,8 +96,10 @@ describe("operator alerts", () => {
     expect(sentText(1)).toContain("Operator alert: shipping_daily_cap");
   });
 
-  it("falls back to a local cap when Redis is unavailable", async () => {
-    mocks.state.redisDown = true;
+  it("falls back to a local cap when the database is unavailable", async () => {
+    // A database without the schema: every shared-state query fails.
+    closeDatabase();
+    useDatabase(":memory:");
     const { sendOperatorAlert } = await sender();
 
     await Promise.all([

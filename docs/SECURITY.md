@@ -17,23 +17,23 @@ parsers, native OrcaSlicer, and an administrator's desktop tools. Anonymous
 clients may distribute traffic across IP addresses. A compromised native
 slicer is assumed able to control all of its output.
 
-The public reverse proxy, host/LXC, trusted Node orchestrator, PostgreSQL, Redis,
+The public reverse proxy, host/LXC, trusted Node orchestrator, the SQLite database file,
 and secret store are trusted. OrcaSlicer is not a security boundary.
 
 ## Implemented controls
 
 | Area | Controls |
 | --- | --- |
-| Requests and CSRF | Mutations require same-origin Fetch Metadata or an exact `Origin`. JSON is streamed through route-specific byte ceilings even without `Content-Length`; nginx defaults non-upload bodies to 64 KiB. Redis rate-limit updates are atomic and rejected floods do not grow sorted sets. |
-| Sessions and admin | HS256 JWT verification pins issuer, audience, algorithm, and purpose. Production cookies are `Secure`, `HttpOnly`, `SameSite=Strict`, and `__Host-` prefixed. Authenticated admin APIs repeat authorization in the handler; login bcrypt work is admitted through a short cross-replica Redis lease, limited per IP, and capped by an IP-independent failed-password budget. Security-critical production environment values fail closed at startup. |
+| Requests and CSRF | Mutations require same-origin Fetch Metadata or an exact `Origin`. JSON is streamed through route-specific byte ceilings even without `Content-Length`; nginx defaults non-upload bodies to 64 KiB. Rate-limit updates are single `BEGIN IMMEDIATE` transactions and rejected floods do not grow the scored-member table. |
+| Sessions and admin | HS256 JWT verification pins issuer, audience, algorithm, and purpose. Production cookies are `Secure`, `HttpOnly`, `SameSite=Strict`, and `__Host-` prefixed. Authenticated admin APIs repeat authorization in the handler; login bcrypt work is admitted through a short database-held lease, limited per IP, and capped by an IP-independent failed-password budget. Security-critical production environment values fail closed at startup. |
 | Quotation access | New 256-bit capabilities are stored only as SHA-256 verifiers and expire after 30 days. The browser transports the initial token in a URL fragment, redeems it through a same-origin rate-limited POST, clears the fragment, and uses a per-quotation `HttpOnly` cookie. Confirmation/PDF responses are private, `no-store`, `no-referrer`, and `noindex`. Query parameters never grant quotation access. |
 | Upload storage | One file is streamed to an exclusively created private `0600` temporary file, then ownership of that UUID name and its worst-case expansion reservation transfers to a bounded ingest ticket. The worker re-derives the path, opens it without following symlinks, and verifies regular-file size and SHA-256. Original STL/OBJ/raw-AMF bytes are copied from that descriptor to an exclusively created unpredictable UUID path; every 3MF and zipped AMF is instead persisted as canonical binary STL using the same exclusive creation. Controls include hard file/session/model limits, per-IP byte budgets, an atomic 25-ticket admission bound, capacity reservations retained through terminal processing, and a final free-space recheck preserving a 2 GiB reserve by default. |
 | Geometry parsing | Text models are limited to 32 MiB, XML to 8 MiB, one million vertices, four million triangles, 100,000 XML elements, depth 128, 1,024 ZIP entries, 64 MiB total relevant extraction, 20 plates, and bounded 3MF component expansion. DTDs, duplicate relevant 3MF entries, oversized tags/settings, invalid consumed indices, unknown units, and decompression overruns are rejected. App-selected archive geometry is normalized to millimetres and binary STL, so the original attacker-controlled ZIP namespace never reaches Orca; downstream STL parsing is still a separate parser boundary. Parsing runs in the backend-only worker under BullMQ local and global concurrency one, not on the public web event loop. |
 | Ingest and slice queues | Ingest tickets are fresh UUIDs, session-owned, rate-limited when polled, retained about one hour, and expose only a count ahead plus validated model results/customer-safe errors. Worker-controlled queue data never supplies a filesystem path. Persistent slice identities include pipeline/profile version, stored model format, canonical file hash, and canonical slice settings, preventing cross-format/polyglot or stale-profile reuse. Each slice retry receives a fresh attempt UUID/job ID; all claims and writes conditionally match the live generation. The worker reloads authoritative rows and verifies job UUIDs, model/hash/settings/result binding before use. |
-| Native slicer | Every production job receives a size/hash-verified private copy and distinct UID/GID. Orca runs with a minimal explicit credential-free environment, no capabilities, `no-new-privileges`, no internet route, a per-job timeout, and escaped-process reaping by UID. Telegram alerting stays in the web service, which observes the Redis heartbeat; neither provider credentials nor an edge network are added to the worker. CPU, RAM, and PID limits are aggregate worker-container limits shared by concurrent slicers, not per-Orca resource quotas. Trusted reads reject symlinks and bound result JSON, output archive, metadata, strings, and numeric statistics. A reaping failure terminates the worker before a UID can be reused. The source-run CI funnel may substitute fixed synthetic measurements only after the same no-follow size/hash staging; the process-level flag is not queue-controlled, is refused outside explicit development/test mode, is absent from Compose, and must use disposable stores. |
-| Operator alerts | Unexpected checkout exceptions, checkout capacity 503s, quotation-PDF failures, the Shiprocket daily cap, ingest queue saturation, and a worker heartbeat missing for more than one minute send static, PII-free Telegram alerts. Per-kind Redis claims cap sends to one per 15 minutes across web replicas and carry a suppressed count into the next message; an in-process fallback retains the cap during Redis outages. Alerts are fire-and-forget and never change customer-path results. |
-| Checkout, retention, and cleanup | Checkout atomically marks each model single-use; per-IP limits plus a 200/day global circuit breaker bound permanent rows/PDFs/notifications. PDFs are capped at 20 MiB and use a short Redis lease around the final free-space check and exclusive write. Terminal quotation states are immutable through conditional state transitions, allowing cleanup to establish a stable lifetime boundary. Paginated cleanup handles unattached uploads, purges terminal quotations' model files after 30 days, and deletes terminal quotation rows with their customer fields, PDFs, and now-orphaned models on the daily sweep after a configured threshold capped at 90 days. Non-terminal quotations are never aged out. Orphaned derived files are reconciled using server-derived paths. |
-| Database and Redis | PostgreSQL and authenticated Redis are internal-only. A short-lived migration service holds the schema-owner credential. It provisions distinct web and worker roles, removes public database/schema creation, and reapplies explicit grants; only the worker may insert `UploadedModel`, while the web role has column-scoped `SliceResult` lifecycle/identity writes and cannot write slicer measurements or raw metadata. Long-running services never receive the owner URL. Prisma production query logging is disabled. |
+| Native slicer | Every production job receives a size/hash-verified private copy and distinct UID/GID. Orca runs with a minimal explicit credential-free environment, no capabilities, `no-new-privileges`, no internet route, a per-job timeout, and escaped-process reaping by UID. Telegram alerting stays in the web service, which observes the worker's database heartbeat; neither provider credentials nor an edge network are added to the worker. CPU, RAM, and PID limits are aggregate worker-container limits shared by concurrent slicers, not per-Orca resource quotas. Trusted reads reject symlinks and bound result JSON, output archive, metadata, strings, and numeric statistics. A reaping failure terminates the worker before a UID can be reused. The source-run CI funnel may substitute fixed synthetic measurements only after the same no-follow size/hash staging; the process-level flag is not queue-controlled, is refused outside explicit development/test mode, is absent from Compose, and must use disposable stores. |
+| Operator alerts | Unexpected checkout exceptions, checkout capacity 503s, quotation-PDF failures, the Shiprocket daily cap, ingest queue saturation, and a worker heartbeat missing for more than one minute send static, PII-free Telegram alerts. Per-kind database claims cap sends to one per 15 minutes and carry a suppressed count into the next message; an in-process fallback retains the cap if the claim cannot be written. Alerts are fire-and-forget and never change customer-path results. |
+| Checkout, retention, and cleanup | Checkout atomically marks each model single-use; per-IP limits plus a 200/day global circuit breaker bound permanent rows/PDFs/notifications. PDFs are capped at 20 MiB and use a short database lease around the final free-space check and exclusive write. Terminal quotation states are immutable through conditional state transitions, allowing cleanup to establish a stable lifetime boundary. Paginated cleanup handles unattached uploads, purges terminal quotations' model files after 30 days, and deletes terminal quotation rows with their customer fields, PDFs, and now-orphaned models on the daily sweep after a configured threshold capped at 90 days. Non-terminal quotations are never aged out. Orphaned derived files are reconciled using server-derived paths. |
+| Database | One SQLite file on a host-local Docker volume (`/data/db`, mode 0700, owned by uid 1001), mounted only into migrate, web and worker. No database server or Redis listens anywhere; the worker container has no network at all. Every Orca job runs under its own uid with no access to `/data/db`. There are no database roles: web and worker both hold full read/write access to the file, and the rules the former PostgreSQL grants enforced are application rules (see below). Production query logging is disabled. |
 | Browser and proxy | Per-request nonces protect scripts; CSP also denies objects, framing, foreign forms, and foreign connections. Only styles retain `unsafe-inline`. HSTS is emitted for HTTPS deployments. Startup requires one exact trusted proxy host and rejects subnets/config syntax; untrusted peers receive 403. Forwarding headers are overwritten, IP keys are parsed/canonicalized, access logs omit args/referrers, and routine nginx error logs are suppressed because they can include full targets. |
 | Containers and supply chain | Runtime filesystems are read-only apart from explicit volumes/tmpfs; ports, PIDs, memory, CPU, capabilities, and networks are constrained. The public web target excludes psql/owner credentials; those exist only in the one-shot migrate target. Final images remove package-manager tooling, and the worker prunes a vulnerable GUI-only Swiper bundle unused by headless slicing. Images/Orca are pinned; pnpm 11 has a 24-hour release delay; CI runs locked verification, a real HTTP upload/queue/checkout/PDF funnel against disposable services, CodeQL, and Trivy source scanning. |
 
@@ -48,8 +48,8 @@ guarantee; CI and update automation are the ongoing controls.
   risk. It remains synchronous inside the trusted worker orchestrator, so a
   parser crash/OOM can disrupt that container. A short-lived credential-free
   child process or dedicated ingest VM remains the stronger isolation boundary.
-- The bcrypt and PDF-write critical sections use the same non-renewing Redis
-  lock primitive with shorter leases. Rate limits, exclusive PDF creation, and
+- The bcrypt and PDF-write critical sections use the same non-renewing
+  database-held lock primitive with shorter leases. Rate limits, exclusive PDF creation, and
   final capacity checks remain independent controls, but a lease is not proof
   that an old holder stopped executing.
 - Orca shares the worker container and host kernel. UID/capability/network and
@@ -82,12 +82,18 @@ guarantee; CI and update automation are the ongoing controls.
   WhatsApp, Telegram, Resend, and Shiprocket when configured. The local sweep
   cannot delete copies held by those providers or retained backups, so enforce
   suitable vendor and backup retention separately.
-- Web has broad DML rights over business tables except upload creation; the
-  worker alone inserts `UploadedModel` and has selected read/update/delete
-  grants. Slice measurement/raw-metadata columns are an
-  exception and remain worker-only through column-scoped grants. Separate roles
-  remove DDL and unrelated secrets, but PostgreSQL row-level isolation is not
-  used.
+- **No database least privilege (accepted, December 2026).** Under
+  PostgreSQL the web and worker used separate roles: only the worker could
+  insert `UploadedModel` or write slicer measurements and raw metadata, the
+  web could not change the schema, and the migration owner's credential never
+  reached a long-running service. A single SQLite file has no roles, so a
+  compromised web process can now read and write every table, including the
+  ones it previously could not. What remains is the process boundary (the
+  slicer and parser children never get the file), file ownership, and the same
+  rules re-expressed as guarded statements with tests (single ingest consumer,
+  `modelNotQuoted` delete fences, conditional status transitions). This was
+  traded for removing the PostgreSQL and Redis services and their client
+  libraries.
 - CSP still permits inline styles for current React/Next rendering. Script
   execution is nonce protected, but removing `style-src 'unsafe-inline'` would
   further reduce style-injection impact.
@@ -110,7 +116,8 @@ guarantee; CI and update automation are the ongoing controls.
 
 ## Operational rules
 
-- Never expose PostgreSQL, Redis, or port 8080 to the public internet. Firewall
+- Never expose port 8080 to the public internet, and never put the `db` volume
+  on a network filesystem or share it with another container. Firewall
   8080 to the actual reverse-proxy source, set `TRUSTED_PROXY_CIDR` to that one
   host, and require the outer edge to overwrite both IP forwarding headers.
 - Require HTTPS at the public edge, redirect HTTP, emit HSTS there, and omit

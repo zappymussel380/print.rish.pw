@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { NextRequest } from "next/server";
+import { db, newId, rawDatabase } from "@print/db";
+import { insertModel, insertQuotation, useTestDatabase } from "@print/db/testing";
 
 /**
  * Regression coverage for the session-cleanup DELETE contract
@@ -12,10 +14,8 @@ import type { NextRequest } from "next/server";
  * server ids) and the route excludes them. These tests fail if that exclusion is
  * ever dropped.
  *
- * Dependencies are mocked with an in-memory table whose findMany/deleteMany
- * honour the exact `where` features the route uses — `sessionId`, the
- * `items: { none: {} }` (unattached) filter, and `id` equality / `id.notIn` —
- * so the assertions exercise real deletion behaviour rather than call shapes.
+ * Runs against a real in-memory SQLite database, so the assertions exercise
+ * real deletion behaviour rather than call shapes.
  */
 
 interface Row {
@@ -36,42 +36,26 @@ interface Row {
 const SESSION = "sess-1";
 
 const mocks = vi.hoisted(() => {
-  const state: { table: Row[] } = { table: [] };
+  // Called each time a query applies the "on no quotation" filter.
+  const onNotQuoted = { hook: null as null | ((call: number) => void), calls: 0 };
   const removeQuietly = vi.fn(async (_path: string) => {});
   const modelPath = vi.fn((id: string, format?: string) => `/u/${id}.${format ?? "stl"}`);
   const thumbPath = vi.fn((id: string) => `/t/${id}.png`);
 
-  // Faithful subset of the Prisma `where` semantics the route relies on.
-  const matches = (r: Row, where: Record<string, any>): boolean => {
-    if (where.sessionId !== undefined && r.sessionId !== where.sessionId) return false;
-    if (where.items?.none && r.attached) return false;
-    if (typeof where.id === "string" && r.id !== where.id) return false;
-    if (where.id?.notIn && where.id.notIn.includes(r.id)) return false;
-    return true;
-  };
-
-  return { state, removeQuietly, modelPath, thumbPath, matches };
+  return { onNotQuoted, removeQuietly, modelPath, thumbPath };
 });
 
-vi.mock("@print/db", () => ({
-  prisma: {
-    uploadedModel: {
-      findMany: vi.fn(async ({ where }: { where: Record<string, any> }) =>
-        mocks.state.table.filter((r) => mocks.matches(r, where)),
-      ),
-      deleteMany: vi.fn(async ({ where }: { where: Record<string, any> }) => {
-        const del = mocks.state.table.filter((r) => mocks.matches(r, where));
-        mocks.state.table = mocks.state.table.filter((r) => !del.includes(r));
-        return { count: del.length };
-      }),
-      count: vi.fn(async ({ where }: { where: Record<string, any> }) =>
-        mocks.state.table.filter((r) => mocks.matches(r, where)).length,
-      ),
-    },
-    // No live presets for the shop's own materials: the printer as installed.
-    slicerProfileUpload: { findMany: vi.fn(async () => []) },
-  },
-}));
+vi.mock("@print/db", async () => {
+  const actual = await vi.importActual<typeof import("@print/db")>("@print/db");
+  return {
+    ...actual,
+    modelNotQuoted: ((eb: Parameters<typeof actual.modelNotQuoted>[0]) => {
+      mocks.onNotQuoted.calls += 1;
+      mocks.onNotQuoted.hook?.(mocks.onNotQuoted.calls);
+      return actual.modelNotQuoted(eb);
+    }) as typeof actual.modelNotQuoted,
+  };
+});
 vi.mock("@/lib/session", () => ({ getQuoteSessionId: vi.fn(async () => SESSION) }));
 vi.mock("@/lib/security", () => ({
   assertSameOrigin: vi.fn(() => true),
@@ -84,9 +68,6 @@ vi.mock("@/lib/storage", () => ({
   modelPath: mocks.modelPath,
   thumbPath: mocks.thumbPath,
 }));
-
-// The mocked Prisma client, for per-test `mockImplementationOnce` overrides.
-import { prisma } from "@print/db";
 
 // Imported after the mocks are registered.
 const { DELETE, GET } = await import("@/app/api/models/route");
@@ -105,25 +86,50 @@ const getReq = (url: string): NextRequest =>
     nextUrl: new URL(url),
   }) as unknown as NextRequest;
 
-beforeEach(() => {
+let quotationId = "";
+beforeEach(async () => {
   vi.clearAllMocks();
+  mocks.onNotQuoted.hook = null;
+  mocks.onNotQuoted.calls = 0;
+  useTestDatabase();
+  quotationId = (await insertQuotation()).id;
 });
+
+/** Attach a model to the submitted quotation, synchronously (usable from inside
+ *  a query builder callback, i.e. between two statements of the route). */
+function attachNow(modelId: string) {
+  const slice = newId();
+  rawDatabase().exec(`INSERT INTO "SliceResult" ("id", "attemptId", "fileHash", "settingsKey", "settingsJson", "slicerVersion")
+    VALUES ('${slice}', '${newId()}', '${"e".repeat(64)}', '${slice}', '{}', 'test')`);
+  rawDatabase().exec(`INSERT INTO "QuotationItem" ("id", "quotationId", "modelId", "sliceResultId", "material", "colour",
+      "layerHeightUm", "infillPct", "supports", "quantity", "unitGrams", "unitPrintSeconds", "materialPaise",
+      "electricityPaise", "maintenancePaise", "subtotalPaise")
+    VALUES ('${newId()}', '${quotationId}', '${modelId}', '${slice}', 'PLA', '#000', 200, 15, 'AUTO', 1, 1, 1, 1, 1, 1, 3)`);
+}
+
+async function seed(rows: Row[]) {
+  for (const { attached, ...row } of rows) {
+    await insertModel(row);
+    if (attached) attachNow(row.id);
+  }
+}
+const ids = async () => (await db().selectFrom("UploadedModel").select("id").orderBy("id").execute()).map((r) => r.id);
 
 describe("DELETE /api/models — session cleanup", () => {
   it("deletes stranded orphans but preserves on-screen, quoted, and other-session models", async () => {
-    mocks.state.table = [
+    await seed([
       { id: "A", sessionId: "sess-1", storedPath: "/u/A.stl", thumbPath: "/t/A.png", attached: false }, // old orphan
       { id: "B", sessionId: "sess-1", storedPath: "/u/B.stl", thumbPath: "/t/B.png", attached: false }, // fresh, on screen
       { id: "C", sessionId: "sess-1", storedPath: "/u/C.stl", thumbPath: null, attached: true }, // quoted
       { id: "D", sessionId: "sess-2", storedPath: "/u/D.stl", thumbPath: null, attached: false }, // other session
-    ];
+    ]);
 
     // The client still has model B on screen, so it asks to keep it.
     const res = await DELETE(req({ keep: ["B"] }));
 
     expect(await res.json()).toEqual({ cleared: 1 });
     // Only the stranded orphan A is gone; B, C, D all survive.
-    expect(mocks.state.table.map((r) => r.id).sort()).toEqual(["B", "C", "D"]);
+    expect(await ids()).toEqual(["B", "C", "D"]);
     // Files unlinked for A only — never for the still-active model B.
     expect(mocks.removeQuietly).toHaveBeenCalledWith("/u/A.stl");
     expect(mocks.removeQuietly).toHaveBeenCalledWith("/t/A.png");
@@ -132,46 +138,40 @@ describe("DELETE /api/models — session cleanup", () => {
   });
 
   it("clears every unattached model when no keep list is sent (post-reload cleanup)", async () => {
-    mocks.state.table = [
+    await seed([
       { id: "A", sessionId: "sess-1", storedPath: "/u/A.stl", thumbPath: null, attached: false },
       { id: "B", sessionId: "sess-1", storedPath: "/u/B.stl", thumbPath: null, attached: false },
       { id: "C", sessionId: "sess-1", storedPath: "/u/C.stl", thumbPath: null, attached: true }, // quoted, keep
-    ];
+    ]);
 
     // Absent/invalid body → keep nothing.
     const res = await DELETE(req(null, true));
 
     expect(await res.json()).toEqual({ cleared: 2 });
-    expect(mocks.state.table.map((r) => r.id)).toEqual(["C"]);
+    expect(await ids()).toEqual(["C"]);
   });
 
   it("preserves files when a model is attached in the findMany→delete race window", async () => {
     // Codex high finding: the row must be deleted BEFORE its files are unlinked,
     // re-asserting `items:{none:{}}` atomically, so a checkout that attaches the
     // model between the batch select and the per-row delete keeps its artefacts.
-    mocks.state.table = [
+    await seed([
       { id: "A", sessionId: "sess-1", storedPath: "/u/A.stl", thumbPath: "/t/A.png", attached: false }, // wins the race
       { id: "B", sessionId: "sess-1", storedPath: "/u/B.stl", thumbPath: "/t/B.png", attached: false }, // genuine orphan
-    ];
+    ]);
 
-    // Reproduce the race: findMany returns the unattached snapshot [A, B], then a
-    // concurrent checkout attaches A before the route's atomic deleteMany runs.
-    vi.mocked(prisma.uploadedModel.findMany).mockImplementationOnce((({
-      where,
-    }: {
-      where: Record<string, any>;
-    }) => {
-      const snapshot = mocks.state.table.filter((r) => mocks.matches(r, where));
-      const a = mocks.state.table.find((r) => r.id === "A");
-      if (a) a.attached = true; // checkout lands in the window
-      return Promise.resolve(snapshot);
-    }) as unknown as typeof prisma.uploadedModel.findMany);
+    // Reproduce the race: the select returns the unattached snapshot [A, B], then
+    // a concurrent checkout attaches A before the route's atomic delete of A.
+    // (Call 1 builds the select; call 2 builds A's delete, after the select ran.)
+    mocks.onNotQuoted.hook = (call) => {
+      if (call === 2) attachNow("A");
+    };
 
     const res = await DELETE(req({ keep: [] }));
 
     // A survived the atomic delete (its deleteMany matched 0), only B was cleared.
     expect(await res.json()).toEqual({ cleared: 1 });
-    expect(mocks.state.table.map((r) => r.id).sort()).toEqual(["A"]);
+    expect(await ids()).toEqual(["A"]);
     // A's files must remain on disk — the whole point of delete-before-unlink.
     expect(mocks.removeQuietly).not.toHaveBeenCalledWith("/u/A.stl");
     expect(mocks.removeQuietly).not.toHaveBeenCalledWith("/t/A.png");
@@ -188,13 +188,13 @@ describe("GET /api/models — session model count", () => {
     // api/models") must exclude models already attached to a submitted quotation.
     // Otherwise a session that once submitted a cap's worth of models stays
     // permanently unable to start a new quote.
-    mocks.state.table = [
+    await seed([
       { id: "A", sessionId: "sess-1", storedPath: "/u/A.stl", thumbPath: null, attached: false }, // counts
       { id: "B", sessionId: "sess-1", storedPath: "/u/B.stl", thumbPath: null, attached: false }, // counts
       { id: "C", sessionId: "sess-1", storedPath: "/u/C.stl", thumbPath: null, attached: true }, // submitted, excluded
       { id: "D", sessionId: "sess-1", storedPath: "/u/D.stl", thumbPath: null, attached: true }, // submitted, excluded
       { id: "E", sessionId: "sess-2", storedPath: "/u/E.stl", thumbPath: null, attached: false }, // other session
-    ];
+    ]);
 
     const res = await GET(getReq("http://localhost/api/models"));
 
@@ -202,7 +202,7 @@ describe("GET /api/models — session model count", () => {
   });
 
   it("can return restorable metadata for only this session's unattached models", async () => {
-    mocks.state.table = [
+    await seed([
       {
         id: "A",
         sessionId: "sess-1",
@@ -245,7 +245,7 @@ describe("GET /api/models — session model count", () => {
         bboxZMm: 1,
         volumeCm3: 1,
       },
-    ];
+    ]);
 
     const res = await GET(getReq("http://localhost/api/models?include=models"));
 

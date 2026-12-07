@@ -6,7 +6,7 @@ route.
 
 ```text
 Internet -> public reverse proxy (TLS) -> private route -> compose nginx:8080 -> web
-                                                        -> internal Postgres/Redis/worker
+                                                        web + worker share one SQLite file (db volume)
 ```
 
 ## 1. Prerequisites
@@ -31,10 +31,6 @@ Generate independent random values. Do not reuse passwords:
 
 ```bash
 openssl rand -hex 32   # SESSION_SECRET
-openssl rand -hex 32   # Postgres owner password
-openssl rand -hex 32   # web database password
-openssl rand -hex 32   # worker database password
-openssl rand -hex 32   # Redis password
 pnpm --filter @print/web hash-password
 ```
 
@@ -42,26 +38,8 @@ The password helper prompts on the terminal (at least 12 characters, at most 72
 UTF-8 bytes), so plaintext is not exposed in shell history or process listings.
 Double every `$` in the resulting bcrypt hash to `$$` in Compose `.env`.
 
-Set three distinct database URLs targeting the same database:
-
-```dotenv
-POSTGRES_USER=print_owner
-POSTGRES_PASSWORD=<owner-password>
-POSTGRES_DB=print
-MIGRATION_DATABASE_URL=postgresql://print_owner:<owner-password>@postgres:5432/print
-DATABASE_URL=postgresql://print_web:<web-password>@postgres:5432/print
-WORKER_DATABASE_URL=postgresql://print_worker:<worker-password>@postgres:5432/print
-```
-
-Percent-encode URL passwords when necessary. The short-lived migration service
-uses the owner URL, creates/rotates the runtime roles, revokes public access,
-and reapplies explicit grants. Web and worker receive only their own runtime
-role.
-
-For an existing Postgres volume, keep its original `POSTGRES_USER` as the owner
-and use that role in `MIGRATION_DATABASE_URL`; changing the environment value
-does not rename an already-created database role. Choose two new runtime role
-names/URLs. The next migration run provisions them before the app starts.
+There are no database credentials: the database is a SQLite file on the `db`
+volume, which Compose mounts into migrate, web and worker only.
 
 Also set:
 
@@ -86,8 +64,7 @@ validates it again before nginx template expansion and refuses broad prefixes,
 hostnames, lists, malformed addresses, and configuration metacharacters.
 
 The one-shot `migrate` service must exit with status 0 before web or worker can
-start. It applies Prisma migrations and least-privilege grants. To deliberately
-rerun it after a grant/credential change:
+start. It applies any pending SQLite migrations. To rerun it by hand:
 
 ```bash
 docker compose run --rm migrate
@@ -247,5 +224,5 @@ Review migration SQL, image-digest updates, CI scans, backups, and the Orca
 smoke gate before deploying. See [MAINTENANCE.md](MAINTENANCE.md) and
 [SECURITY.md](SECURITY.md).
 
-Only compose nginx publishes a port. PostgreSQL and authenticated Redis remain
-on the internal backend network; the worker has no edge-network attachment.
+Only compose nginx publishes a port. There is no database or cache server; the
+worker container has no network at all (`network_mode: none`).

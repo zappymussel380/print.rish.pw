@@ -1,8 +1,7 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import type { Job } from "bullmq";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   INGEST_ADMISSION_KEY,
@@ -10,6 +9,8 @@ import {
   type IngestJobData,
   type IngestJobResult,
 } from "@print/shared";
+import { db, rawDatabase, type ActiveJob } from "@print/db";
+import { insertModel, useTestDatabase } from "@print/db/testing";
 
 const TICKET = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const TMP_NAME = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
@@ -23,24 +24,8 @@ const mocks = vi.hoisted(() => ({
     maxUploadBytes: 10 * 1024 * 1024,
     stepConvertBin: "/usr/bin/occt-draw",
   },
-  count: vi.fn(),
-  aggregate: vi.fn(),
-  create: vi.fn(),
-  deleteMany: vi.fn(),
-  transaction: vi.fn(),
 }));
 
-vi.mock("@print/db", () => ({
-  Prisma: {},
-  prisma: {
-    uploadedModel: {
-      count: mocks.count,
-      aggregate: mocks.aggregate,
-      deleteMany: mocks.deleteMany,
-    },
-    $transaction: mocks.transaction,
-  },
-}));
 
 vi.mock("./config.js", async () => ({
   printerSpec: (await import("@print/shared")).DEFAULT_PRINTER_SPEC,
@@ -102,12 +87,12 @@ function makeJob(contents: Buffer, overrides: Partial<IngestJobData> = {}) {
       job.data = next;
     }),
   };
-  return job as unknown as Job<IngestJobData, IngestJobResult>;
+  return job as unknown as ActiveJob<IngestJobData, IngestJobResult> & { updateData: ReturnType<typeof vi.fn> };
 }
 
 function context() {
   return {
-    redis: { zrem: vi.fn(async () => 1) },
+    store: { zrem: vi.fn(async (_key: string, _member: string): Promise<unknown> => 1) },
     log: { info: vi.fn(), warn: vi.fn() },
     parse: { childCommand: REAL_PARSE_CHILD, sandbox: false },
   };
@@ -139,14 +124,26 @@ beforeEach(async () => {
   mocks.state.storageReserveBytes = 1;
   mocks.state.maxUploadBytes = 10 * 1024 * 1024;
   await mkdir(join(mocks.state.dir, "tmp"), { recursive: true });
-  mocks.count.mockResolvedValue(0);
-  mocks.aggregate.mockResolvedValue({ _sum: { sizeBytes: 0 } });
-  mocks.create.mockResolvedValue({});
-  mocks.deleteMany.mockResolvedValue({ count: 0 });
-  mocks.transaction.mockImplementation(async (action: (tx: unknown) => Promise<unknown>) =>
-    action({ uploadedModel: { create: mocks.create } }),
-  );
+  useTestDatabase();
 });
+
+const modelRows = () => db().selectFrom("UploadedModel").selectAll().execute();
+
+/** Model files and thumbnails left in the upload directory. */
+async function artifacts(): Promise<string[]> {
+  const top = (await readdir(mocks.state.dir)).filter(
+    (name) => /\.(stl|step|3mf|obj|amf)$/.test(name) && name !== "converter-payload.stl",
+  );
+  const thumbs = await readdir(join(mocks.state.dir, "thumbs")).catch(() => [] as string[]);
+  return [...top, ...thumbs.map((name) => `thumbs/${name}`)];
+}
+
+/** Make the Nth model insert (1-based) fail, as a database error would. */
+function failModelInsert(nth: number) {
+  rawDatabase().exec(`CREATE TRIGGER "fail_insert" BEFORE INSERT ON "UploadedModel"
+    WHEN (SELECT count(*) FROM "UploadedModel") >= ${nth - 1}
+    BEGIN SELECT RAISE(ABORT, 'database failed'); END`);
+}
 
 afterEach(async () => {
   if (mocks.state.dir) await rm(mocks.state.dir, { recursive: true, force: true });
@@ -156,8 +153,9 @@ describe("ingest worker contract", () => {
   it("uses one non-replaying consumer with a short lock now that parsing is off-loop", () => {
     expect(INGEST_WORKER_OPTIONS).toEqual({
       concurrency: 1,
+      globalConcurrency: 1,
       maxStalledCount: 0,
-      lockDuration: 2 * 60_000,
+      lockDurationMs: 2 * 60_000,
     });
   });
 
@@ -187,7 +185,7 @@ describe("ingest worker contract", () => {
         }),
       }),
     );
-    expect(mocks.transaction).not.toHaveBeenCalled();
+    expect(await modelRows()).toEqual([]);
   });
 
   it("verifies, persists, and cleans a raw upload under worker ownership", async () => {
@@ -205,22 +203,19 @@ describe("ingest worker contract", () => {
       sizeBytes: contents.length,
       triangleCount: 12,
     });
-    expect(mocks.count).toHaveBeenCalledWith({
-      where: { sessionId: SESSION_ID, items: { none: {} } },
-    });
-    const createData = mocks.create.mock.calls[0]![0].data;
+    const createData = (await modelRows())[0]!;
     await expect(readFile(createData.storedPath)).resolves.toEqual(contents);
     expect(createData.fileHash).toBe(createHash("sha256").update(contents).digest("hex"));
     expect(createData.thumbPath).toMatch(/thumbs[/\\].+\.png$/);
-    const thumb = await readFile(createData.thumbPath);
+    const thumb = await readFile(createData.thumbPath!);
     expect(thumb.subarray(0, 4)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
     await expect(readFile(tempPath)).rejects.toMatchObject({ code: "ENOENT" });
     expect(job.updateData).not.toHaveBeenCalled();
-    expect(ctx.redis.zrem).toHaveBeenCalledWith(
+    expect(ctx.store.zrem).toHaveBeenCalledWith(
       UPLOAD_STORAGE_RESERVATION_KEY,
       job.data.reservationMember,
     );
-    expect(ctx.redis.zrem).toHaveBeenCalledWith(INGEST_ADMISSION_KEY, TICKET);
+    expect(ctx.store.zrem).toHaveBeenCalledWith(INGEST_ADMISSION_KEY, TICKET);
   });
 
   it("uses O_NOFOLLOW and never removes a symlink target", async () => {
@@ -240,10 +235,10 @@ describe("ingest worker contract", () => {
         publicFailure: expect.objectContaining({ code: "INGEST_FAILED" }),
       }),
     );
-    expect(mocks.transaction).not.toHaveBeenCalled();
+    expect(await modelRows()).toEqual([]);
   });
 
-  it("rejects path-bearing Redis data before touching storage", async () => {
+  it("rejects path-bearing queue data before touching storage", async () => {
     const contents = await fixture("cube.stl");
     const job = makeJob(contents, { tmpName: "../../customer-file" });
     const ctx = context();
@@ -253,10 +248,10 @@ describe("ingest worker contract", () => {
     );
 
     expect(job.updateData).not.toHaveBeenCalled();
-    expect(mocks.transaction).not.toHaveBeenCalled();
-    expect(ctx.redis.zrem).toHaveBeenCalledTimes(2);
-    expect(ctx.redis.zrem).toHaveBeenCalledWith(INGEST_ADMISSION_KEY, TICKET);
-    expect(ctx.redis.zrem).toHaveBeenCalledWith(
+    expect(await modelRows()).toEqual([]);
+    expect(ctx.store.zrem).toHaveBeenCalledTimes(2);
+    expect(ctx.store.zrem).toHaveBeenCalledWith(INGEST_ADMISSION_KEY, TICKET);
+    expect(ctx.store.zrem).toHaveBeenCalledWith(
       UPLOAD_STORAGE_RESERVATION_KEY,
       job.data.reservationMember,
     );
@@ -276,7 +271,7 @@ describe("ingest worker contract", () => {
         publicFailure: expect.objectContaining({ code: "INGEST_FAILED" }),
       }),
     );
-    expect(mocks.transaction).not.toHaveBeenCalled();
+    expect(await modelRows()).toEqual([]);
   });
 
   it("fails closed when the descriptor hash differs from queued metadata", async () => {
@@ -293,7 +288,7 @@ describe("ingest worker contract", () => {
         publicFailure: expect.objectContaining({ code: "INGEST_FAILED" }),
       }),
     );
-    expect(mocks.transaction).not.toHaveBeenCalled();
+    expect(await modelRows()).toEqual([]);
   });
 
   it("records existing parse failures without exposing an internal failure reason", async () => {
@@ -310,13 +305,13 @@ describe("ingest worker contract", () => {
       }),
     );
     await expect(readFile(tempPath)).rejects.toMatchObject({ code: "ENOENT" });
-    expect(ctx.redis.zrem).toHaveBeenCalledTimes(2);
+    expect(ctx.store.zrem).toHaveBeenCalledTimes(2);
   });
 
   it("enforces the authoritative session count inside the consumer", async () => {
     const contents = await fixture("cube.stl");
     await putTemp(contents);
-    mocks.count.mockResolvedValue(20);
+    for (let i = 0; i < 20; i++) await insertModel({ sessionId: SESSION_ID });
     const job = makeJob(contents);
 
     await expect(processIngestJob(job, context())).rejects.toThrow("TOO_MANY_MODELS");
@@ -326,7 +321,7 @@ describe("ingest worker contract", () => {
         publicFailure: expect.objectContaining({ code: "TOO_MANY_MODELS" }),
       }),
     );
-    expect(mocks.transaction).not.toHaveBeenCalled();
+    expect(await modelRows()).toHaveLength(20); // only what was seeded
   });
 
   it("enforces canonical-file limits even when the upload itself is small", async () => {
@@ -349,13 +344,13 @@ describe("ingest worker contract", () => {
         publicFailure: expect.objectContaining({ code: "FILE_TOO_LARGE" }),
       }),
     );
-    expect(mocks.transaction).not.toHaveBeenCalled();
+    expect(await modelRows()).toEqual([]);
   });
 
   it("enforces the authoritative session byte total inside the consumer", async () => {
     const contents = await fixture("cube.stl");
     await putTemp(contents);
-    mocks.aggregate.mockResolvedValue({ _sum: { sizeBytes: 20 * 1024 * 1024 } });
+    await insertModel({ sessionId: SESSION_ID, sizeBytes: 20 * 1024 * 1024 });
     const job = makeJob(contents);
 
     await expect(processIngestJob(job, context())).rejects.toThrow(
@@ -366,7 +361,7 @@ describe("ingest worker contract", () => {
         publicFailure: expect.objectContaining({ code: "SESSION_STORAGE_LIMIT" }),
       }),
     );
-    expect(mocks.transaction).not.toHaveBeenCalled();
+    expect(await modelRows()).toHaveLength(1); // only what was seeded
   });
 
   it("rechecks filesystem reserve immediately before durable writes", async () => {
@@ -381,7 +376,7 @@ describe("ingest worker contract", () => {
         publicFailure: expect.objectContaining({ code: "STORAGE_LOW" }),
       }),
     );
-    expect(mocks.transaction).not.toHaveBeenCalled();
+    expect(await modelRows()).toEqual([]);
   });
 
   it("keeps the original STEP source beside the converted model", async () => {
@@ -395,7 +390,7 @@ describe("ingest worker contract", () => {
     const result = await processIngestJob(job, context());
 
     expect(result.model).toMatchObject({ originalName: "box.stl", format: "stl" });
-    const createData = mocks.create.mock.calls[0]![0].data;
+    const createData = (await modelRows())[0]!;
     expect(createData.sourceFormat).toBe("step");
     await expect(readFile(createData.storedPath)).resolves.toEqual(cube);
     const sourcePath = join(mocks.state.dir, `${createData.id}.step`);
@@ -408,16 +403,14 @@ describe("ingest worker contract", () => {
     const fakeOcct = await putFakeConverter(await fixture("cube.stl"));
     mocks.state.stepConvertBin = fakeOcct;
     await putTemp(stepContents);
-    mocks.create.mockRejectedValueOnce(new Error("database failed"));
+    failModelInsert(1);
     const job = makeJob(stepContents, { originalName: "box.step", format: "step" });
 
     await expect(processIngestJob(job, context())).rejects.toThrow("INGEST_FAILED");
 
-    const createData = mocks.create.mock.calls[0]![0].data;
-    await expect(readFile(createData.storedPath)).rejects.toMatchObject({ code: "ENOENT" });
-    await expect(
-      readFile(join(mocks.state.dir, `${createData.id}.step`)),
-    ).rejects.toMatchObject({ code: "ENOENT" });
+    // Neither the converted mesh nor its retained source survives.
+    expect(await artifacts()).toEqual([]);
+    expect(await modelRows()).toEqual([]);
   });
 
   it("rolls back every generated artifact and row identity when persistence fails", async () => {
@@ -447,24 +440,16 @@ describe("ingest worker contract", () => {
       }),
     );
     await putTemp(contents);
-    mocks.create.mockResolvedValueOnce({}).mockRejectedValueOnce(new Error("database failed"));
+    failModelInsert(2);
     const job = makeJob(contents, { originalName: "plates.3mf", format: "3mf" });
 
     await expect(processIngestJob(job, context())).rejects.toThrow(
       "INGEST_FAILED",
     );
 
-    const paths = mocks.create.mock.calls.map((call) => call[0].data.storedPath as string);
-    expect(paths).toHaveLength(2);
-    for (const path of paths) {
-      await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
-    }
-    expect(mocks.deleteMany).toHaveBeenCalledWith({
-      where: {
-        id: { in: expect.arrayContaining([expect.any(String), expect.any(String)]) },
-        items: { none: {} },
-      },
-    });
+    // The first row's insert rolled back with the second; no file is left.
+    expect(await modelRows()).toEqual([]);
+    expect(await artifacts()).toEqual([]);
   });
 
   it("releases admission, reservation, and temp file for a job whose processor never ran", async () => {
@@ -478,20 +463,20 @@ describe("ingest worker contract", () => {
     await terminalCleanup(job, ctx);
 
     await expect(readFile(tempPath)).rejects.toMatchObject({ code: "ENOENT" });
-    expect(ctx.redis.zrem).toHaveBeenCalledWith(
+    expect(ctx.store.zrem).toHaveBeenCalledWith(
       UPLOAD_STORAGE_RESERVATION_KEY,
       job.data.reservationMember,
     );
-    expect(ctx.redis.zrem).toHaveBeenCalledWith(INGEST_ADMISSION_KEY, TICKET);
-    expect(mocks.transaction).not.toHaveBeenCalled();
+    expect(ctx.store.zrem).toHaveBeenCalledWith(INGEST_ADMISSION_KEY, TICKET);
+    expect(await modelRows()).toEqual([]);
   });
 
-  it("does not turn successful persistence into failure when Redis cleanup is down", async () => {
+  it("does not turn successful persistence into failure when cleanup can't reach the store", async () => {
     const contents = await fixture("cube.stl");
     await putTemp(contents);
     const job = makeJob(contents);
     const ctx = context();
-    ctx.redis.zrem.mockRejectedValue(new Error("redis unavailable"));
+    ctx.store.zrem.mockRejectedValue(new Error("database is locked"));
 
     await expect(processIngestJob(job, ctx)).resolves.toMatchObject({
       model: { originalName: "cube.stl" },

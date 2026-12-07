@@ -1,10 +1,9 @@
 import { chmod, chown, mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { Queue, Worker, type Job } from "bullmq";
-import IORedis from "ioredis";
 import pino from "pino";
-import { Prisma, prisma } from "@print/db";
+import { Queue, Worker, closeDatabase, databasePath, findModel, findSlice, db, json, kv, repeatEvery, sweepJobs, type ActiveJob } from "@print/db";
 import {
+  WORKER_HEARTBEAT_KEY,
   INGEST_QUEUE,
   SLICER_PROFILE_QUEUE,
   SLICE_QUEUE,
@@ -37,28 +36,11 @@ import {
 } from "./slice-state.js";
 
 const log = pino({ level: process.env.LOG_LEVEL ?? "info" });
-const PLACEHOLDER_RE = /^(?:change-me|changeme|password|secret|example)(?:[-_].*)?$/i;
 
 if (!SLICE_PIPELINE_VERSION.includes(`orca-${config.slicerVersion}-`)) {
   throw new Error(
     `ORCA_VERSION ${config.slicerVersion} does not match slice cache version ${SLICE_PIPELINE_VERSION}`,
   );
-}
-
-for (const [name, raw, protocols] of [
-  ["DATABASE_URL", process.env.DATABASE_URL, ["postgres:", "postgresql:"]],
-  ["REDIS_URL", config.redisUrl, ["redis:", "rediss:"]],
-] as const) {
-  if (!raw) throw new Error(`Missing required environment variable ${name}`);
-  const url = new URL(raw);
-  const password = decodeURIComponent(url.password);
-  const passwordInvalid = Buffer.byteLength(password, "utf8") < 32 || PLACEHOLDER_RE.test(password);
-  if (
-    !(protocols as readonly string[]).includes(url.protocol) ||
-    (process.env.NODE_ENV === "production" && passwordInvalid)
-  ) {
-    throw new Error(`${name} must use the expected protocol and a non-placeholder password`);
-  }
 }
 
 const runningAsRoot = typeof process.getuid === "function" && process.getuid() === 0;
@@ -86,22 +68,7 @@ if (config.stubSlicer) {
   log.warn("STUB_SLICER is enabled; slice measurements are synthetic and must not be used for orders");
 }
 
-function redisOptions(maxRetriesPerRequest: number | null = null) {
-  const u = new URL(config.redisUrl);
-  const dbText = u.pathname.replace(/^\//, "");
-  if (dbText && !/^\d+$/.test(dbText)) throw new Error("REDIS_URL has an invalid database index");
-  return {
-    host: u.hostname,
-    port: u.port ? Number(u.port) : 6379,
-    username: u.username ? decodeURIComponent(u.username) : undefined,
-    password: u.password ? decodeURIComponent(u.password) : undefined,
-    db: dbText ? Number(dbText) : 0,
-    tls: u.protocol === "rediss:" ? { servername: u.hostname } : undefined,
-    maxRetriesPerRequest,
-  };
-}
-
-async function processJob(job: Job<SliceJobData>): Promise<void> {
+async function processJob(job: ActiveJob<SliceJobData>): Promise<void> {
   const { sliceResultId, attemptId, modelId, fileHash, settingsKey: queuedSettingsKey } = job.data;
   if (!UUID_RE.test(sliceResultId) || !UUID_RE.test(attemptId) || !UUID_RE.test(modelId)) {
     throw new Error("Queue job contains invalid identifiers");
@@ -112,8 +79,8 @@ async function processJob(job: Job<SliceJobData>): Promise<void> {
   }
   const settings = parsedSettings.data;
   const [model, sliceResult] = await Promise.all([
-    prisma.uploadedModel.findUnique({ where: { id: modelId } }),
-    prisma.sliceResult.findUnique({ where: { id: sliceResultId } }),
+    findModel(modelId),
+    findSlice(sliceResultId),
   ]);
   if (!model || model.fileHash !== fileHash) throw new Error("Queue job model does not match the database");
   if (
@@ -124,7 +91,7 @@ async function processJob(job: Job<SliceJobData>): Promise<void> {
     throw new Error("Queue job slice result does not match the database");
   }
   // A retry deliberately has a new queue generation. An older job can still
-  // be finishing BullMQ bookkeeping; treating it as a no-op is expected.
+  // be finishing queue bookkeeping; treating it as a no-op is expected.
   if (sliceResult.attemptId !== attemptId) {
     log.info({ sliceResultId, attemptId }, "ignored stale slice attempt");
     return;
@@ -148,7 +115,7 @@ async function processJob(job: Job<SliceJobData>): Promise<void> {
   ) {
     throw new Error("Queue job cache identity does not match the model format/settings");
   }
-  // BullMQ job ids are Redis-controlled input. Never place one in a filesystem
+  // Job ids are queue-controlled input. Never place one in a filesystem
   // path: a forged "../../..." id would otherwise reach recursive rm as root.
   const workDir = join(config.workRoot, `${sliceResultId}-${attemptId}`);
   const attempt: SliceAttemptIdentity = {
@@ -242,7 +209,7 @@ async function processJob(job: Job<SliceJobData>): Promise<void> {
         progressStage: "failed",
         progressMessage: "Slicing failed",
         progressUpdatedAt: new Date(),
-        rawMeta: outcome.rawMeta as Prisma.InputJsonValue,
+        rawMeta: outcome.rawMeta == null ? null : json(outcome.rawMeta),
         completedAt: new Date(),
       });
       if (persisted) {
@@ -264,7 +231,7 @@ async function processJob(job: Job<SliceJobData>): Promise<void> {
       printSeconds: outcome.printSeconds,
       supportGrams: outcome.supportGrams,
       slicerVersion: outcome.slicerVersion,
-      rawMeta: outcome.rawMeta as Prisma.InputJsonValue,
+      rawMeta: outcome.rawMeta == null ? null : json(outcome.rawMeta),
     });
     if (!finalizing) {
       log.info({ sliceResultId, attemptId }, "discarded stale slice result");
@@ -297,7 +264,7 @@ async function processJob(job: Job<SliceJobData>): Promise<void> {
 /** Render + persist a model thumbnail once (first slice wins). Thumbnails live
  *  beside the model file so web and worker agree on the path regardless of cwd. */
 async function ensureThumbnail(modelId: string, storedPath: string, format: string): Promise<void> {
-  const model = await prisma.uploadedModel.findUnique({ where: { id: modelId } });
+  const model = await findModel(modelId);
   if (!model || model.thumbPath) return;
   if (!["stl", "3mf", "obj", "amf"].includes(format)) return;
 
@@ -326,21 +293,33 @@ async function ensureThumbnail(modelId: string, storedPath: string, format: stri
     }
     await chmod(thumbPath, 0o600);
 
-    await prisma.uploadedModel.update({ where: { id: modelId }, data: { thumbPath } });
+    await db().updateTable("UploadedModel").set({ thumbPath }).where("id", "=", modelId).execute();
   } catch (err) {
     // A thumbnail is a nicety; never fail the slice because of it.
     log.warn({ modelId, err: String(err) }, "thumbnail render failed");
   }
 }
 
+// The web container (uid 1001) shares this SQLite file. Running as root, the
+// first open here may create the -wal/-shm sidecars root-owned, which would
+// lock the web out of writing. Open now and hand all three to the storage uid;
+// they persist for as long as this process keeps its connection.
+await db().selectFrom("schema_migrations").select("name").limit(1).execute();
+if (runningAsRoot && databasePath() !== ":memory:") {
+  for (const suffix of ["", "-wal", "-shm"]) {
+    await chown(databasePath() + suffix, config.storageUid, config.storageGid).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+    });
+  }
+}
+
 const worker = new Worker<SliceJobData>(SLICE_QUEUE, processJob, {
-  connection: redisOptions(),
   concurrency: config.concurrency,
 });
 
 worker.on("failed", (job, err) => {
-  log.error({ jobId: job?.id, err: err.message }, "job errored");
-  if (!job || job.attemptsMade < (job.opts.attempts ?? 1)) return;
+  log.error({ jobId: job.id, err: err.message }, "job errored");
+  if (job.attemptsMade < job.maxAttempts) return;
   if (!UUID_RE.test(job.data.sliceResultId) || !UUID_RE.test(job.data.attemptId)) return;
   void failLiveSliceAttempt(
     {
@@ -358,67 +337,43 @@ worker.on("failed", (job, err) => {
       progressUpdatedAt: new Date(),
       completedAt: new Date(),
     },
-  )
-    .catch((updateErr) =>
-      log.error({ jobId: job.id, err: String(updateErr) }, "could not persist worker failure"),
-    );
+  ).catch((updateErr) => log.error({ jobId: job.id, err: String(updateErr) }, "could not persist worker failure"));
 });
-worker.on("ready", () => log.info({ concurrency: config.concurrency }, "slice worker ready"));
+worker.on("error", (error) => log.error({ err: String(error) }, "slice queue error"));
+log.info({ concurrency: config.concurrency }, "slice worker ready");
 
 // Upload parsing is a separate FIFO with one active job across every worker
-// replica. BullMQ's Worker concurrency is process-local, so persist the global
-// limit on the queue as well before any ingest consumer starts.
-// Cleanup is best-effort and backed by TTLs. Keep this non-BullMQ connection
-// bounded so a Redis outage cannot hold a successfully persisted job forever.
-const ingestRedis = new IORedis(redisOptions(2));
-const ingestQueue = new Queue<IngestJobData, IngestJobResult>(INGEST_QUEUE, {
-  connection: redisOptions(),
-});
-await ingestQueue.setGlobalConcurrency(1);
+// process (globalConcurrency), whatever each process's own concurrency.
+const ingestStore = { zrem: (key: string, member: string) => kv.zRem(key, member) };
+const ingestQueue = new Queue<IngestJobData, IngestJobResult>(INGEST_QUEUE);
 const ingestWorker = new Worker<IngestJobData, IngestJobResult>(
   INGEST_QUEUE,
-  (job) => processIngestJob(job, { redis: ingestRedis, log }),
-  { connection: redisOptions(), ...INGEST_WORKER_OPTIONS },
+  (job) => processIngestJob(job, { store: ingestStore, log }),
+  INGEST_WORKER_OPTIONS,
 );
 ingestWorker.on("failed", (job, error) => {
-  log.error({ jobId: job?.id, errorType: error.constructor.name }, "ingest job failed");
+  log.error({ jobId: job.id, errorType: error.constructor.name }, "ingest job failed");
   // A job failed as stalled never reached processIngestJob, so its finally
   // cleanup did not run. terminalCleanup is idempotent for the normal path.
-  if (job) {
-    void terminalCleanup(job, { redis: ingestRedis, log }).catch((cleanupError) =>
-      log.error(
-        { jobId: job.id, err: String(cleanupError) },
-        "ingest failed-event cleanup errored",
-      ),
-    );
-  }
+  void terminalCleanup(job, { store: ingestStore, log }).catch((cleanupError) =>
+    log.error({ jobId: job.id, err: String(cleanupError) }, "ingest failed-event cleanup errored"),
+  );
 });
-ingestWorker.on("ready", () => log.info("ingest worker ready"));
+ingestWorker.on("error", (error) => log.error({ err: String(error) }, "ingest queue error"));
+log.info("ingest worker ready");
 
 // --- daily data-retention sweep (repeatable), and the admin's "purge now" ---
-const maintenanceQueue = new Queue(MAINTENANCE_QUEUE, { connection: redisOptions() });
-// bullmq 6 dropped `repeat` from Queue.add; job schedulers are the replacement.
-// Upserting an already-registered scheduler does not re-emit, so the separate
-// startup job below is still what guarantees a sweep on every worker boot.
-await maintenanceQueue.upsertJobScheduler(
-  "retention",
-  { every: 24 * 3600 * 1000 },
-  {
-    name: "retention",
-    opts: { removeOnComplete: true, removeOnFail: 20 },
-  },
-);
-// BullMQ ignores an add whose job id still exists, and a failed startup sweep
-// is kept (removeOnFail), so clear a finished one or no later boot sweeps.
+const RETENTION_JOB_OPTIONS = { keepCompletedMs: 0, keepFailedCount: 20 } as const;
+const maintenanceQueue = new Queue(MAINTENANCE_QUEUE);
+const stopRetentionSchedule = repeatEvery(maintenanceQueue, "retention", 24 * 3600 * 1000, "retention", {}, RETENTION_JOB_OPTIONS);
+// Adding an id that still exists is a no-op, and a failed startup sweep is kept,
+// so clear a finished one or no later boot sweeps.
 const priorStartup = await maintenanceQueue.getJob("retention-startup");
-if (priorStartup && ["failed", "completed"].includes(await priorStartup.getState())) {
-  await priorStartup.remove();
+if (priorStartup && (priorStartup.state === "failed" || priorStartup.state === "completed")) {
+  await maintenanceQueue.remove("retention-startup");
 }
-await maintenanceQueue.add("retention", {}, {
-  jobId: "retention-startup",
-  removeOnComplete: true,
-  removeOnFail: 20,
-});
+await maintenanceQueue.add("retention", {}, { jobId: "retention-startup", ...RETENTION_JOB_OPTIONS });
+
 // Test-slice the owner's uploaded presets before they go live: every slot in
 // advanced mode, the shop's own materials' filament slots on any install.
 // One at a time; each test slice waits its turn for a slicer identity.
@@ -428,11 +383,11 @@ const profileWorker = new Worker<SlicerProfileJobData>(
     if (!UUID_RE.test(job.data.batchId)) throw new Error("Profile job has an invalid batch id");
     await processProfileBatch(job.data.batchId, { index: orcaIndex, advanced: config.advancedProfiles });
   },
-  { connection: redisOptions(), concurrency: 1 },
+  { concurrency: 1 },
 );
 profileWorker.on("failed", (job, err) => {
-  log.error({ jobId: job?.id, err: err.message }, "profile test errored");
-  if (job && UUID_RE.test(job.data.batchId)) {
+  log.error({ jobId: job.id, err: err.message }, "profile test errored");
+  if (UUID_RE.test(job.data.batchId)) {
     void markBatchFailed(job.data.batchId, `The test couldn't finish (${err.message}). Upload it again.`).catch(
       (error: unknown) => log.error({ err: String(error) }, "could not record the profile test failure"),
     );
@@ -442,54 +397,48 @@ profileWorker.on("failed", (job, err) => {
 // The temp uploads the ingest backlog still owns. The queue is bounded at
 // admission (INGEST_MAX_WAITING), so listing it is cheap.
 const liveTmpNames = async (): Promise<ReadonlySet<string>> => {
-  const jobs = await ingestQueue.getJobs(["active", "waiting", "delayed", "prioritized"]);
-  return new Set(jobs.flatMap((job) => (typeof job?.data?.tmpName === "string" ? [job.data.tmpName] : [])));
+  const jobs = await ingestQueue.getJobs(["active", "waiting"]);
+  return new Set(jobs.flatMap((job) => (typeof job.data?.tmpName === "string" ? [job.data.tmpName] : [])));
 };
 
-const maintenanceWorker = new Worker(
-  MAINTENANCE_QUEUE,
-  async (job) => {
-    const data = job.data as Partial<PurgeJobData> | undefined;
-    if (data?.kind === "purge") {
-      // Only uploads and finished quotations' files, older than the admin asked;
-      // quotation records are never touched by a purge.
-      const days = Number(data.olderThanDays);
-      const { min, max } = RETENTION_BOUNDS.purgeOlderThanDays;
-      if (!Number.isInteger(days) || days < min || days > max) throw new Error("Purge job has an invalid age");
-      return runRetention(
-        log,
-        { uploadRetentionHours: days * 24, fileRetentionDays: days, quotationRetentionDays: null },
-        { purgeOnly: true, liveTmpNames },
-      );
-    }
-    const policy = await loadRetentionPolicy(log);
-    return policy ? runRetention(log, policy, { liveTmpNames }) : null;
-  },
-  { connection: redisOptions() },
-);
-maintenanceWorker.on("failed", (_job, err) =>
-  log.error({ err: err.message }, "retention job failed"),
-);
+const maintenanceWorker = new Worker(MAINTENANCE_QUEUE, async (job) => {
+  const data = job.data as Partial<PurgeJobData> | undefined;
+  if (data?.kind === "purge") {
+    // Only uploads and finished quotations' files, older than the admin asked;
+    // quotation records are never touched by a purge.
+    const days = Number(data.olderThanDays);
+    const { min, max } = RETENTION_BOUNDS.purgeOlderThanDays;
+    if (!Number.isInteger(days) || days < min || days > max) throw new Error("Purge job has an invalid age");
+    return runRetention(
+      log,
+      { uploadRetentionHours: days * 24, fileRetentionDays: days, quotationRetentionDays: null },
+      { purgeOnly: true, liveTmpNames },
+    );
+  }
+  const policy = await loadRetentionPolicy(log);
+  return policy ? runRetention(log, policy, { liveTmpNames }) : null;
+});
+maintenanceWorker.on("failed", (_job, err) => log.error({ err: err.message }, "retention job failed"));
 
-// Liveness key for the container healthcheck.
-const heartbeat = new IORedis(redisOptions());
-const beat = setInterval(() => {
-  heartbeat.set("worker:heartbeat", Date.now(), "EX", 30).catch(() => {});
-}, 10_000);
+// Liveness key for the container healthcheck and the web's "processor online".
+const beat = () => kv.kvSet(WORKER_HEARTBEAT_KEY, String(Date.now()), { ttlMs: 30_000 }).catch(() => {});
+void beat();
+const beatTimer = setInterval(beat, 10_000);
+// Expired cache/limit rows and finished jobs past their retention.
+const sweepTimer = setInterval(() => {
+  void kv.sweepExpired().catch((error: unknown) => log.warn({ err: String(error) }, "kv sweep failed"));
+  void sweepJobs().catch((error: unknown) => log.warn({ err: String(error) }, "job sweep failed"));
+}, 60_000);
 
 async function shutdown(signal: string) {
   log.info({ signal }, "shutting down");
-  clearInterval(beat);
-  // Start every consumer close together so one long slice cannot leave another
-  // queue accepting fresh work during shutdown.
+  clearInterval(beatTimer);
+  clearInterval(sweepTimer);
+  stopRetentionSchedule();
+  // Stop every consumer together so one long slice cannot leave another queue
+  // accepting fresh work during shutdown.
   await Promise.all([worker.close(), ingestWorker.close(), maintenanceWorker.close(), profileWorker.close()]);
-  await Promise.all([
-    ingestQueue.close(),
-    maintenanceQueue.close(),
-    ingestRedis.quit().catch(() => {}),
-    heartbeat.quit().catch(() => {}),
-  ]);
-  await prisma.$disconnect().catch(() => {});
+  closeDatabase();
   process.exit(0);
 }
 process.on("SIGTERM", () => void shutdown("SIGTERM"));

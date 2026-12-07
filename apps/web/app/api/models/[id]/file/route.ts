@@ -1,6 +1,6 @@
 import { Readable } from "node:stream";
 import { NextResponse, type NextRequest } from "next/server";
-import { prisma } from "@print/db";
+import { findModel } from "@print/db";
 import { UUID_RE } from "@print/shared";
 import { contentDispositionFilename, jsonError } from "@/lib/api-util";
 import { env } from "@/lib/env";
@@ -24,7 +24,7 @@ export async function GET(request: NextRequest, ctx: { params: Promise<{ id: str
   const { id } = await ctx.params;
   if (!UUID_RE.test(id)) return jsonError(404, "NOT_FOUND", "Model not found");
 
-  const model = await prisma.uploadedModel.findUnique({ where: { id } });
+  const model = await findModel(id);
   if (!model || !FORMATS.has(model.format)) {
     return jsonError(404, "NOT_FOUND", "Model not found");
   }

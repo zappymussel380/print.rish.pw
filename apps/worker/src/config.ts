@@ -36,7 +36,6 @@ const MAX_QUOTATION_RETENTION_DAYS = 90;
 export const COMMITTED_PROFILES_DIR = fileURLToPath(new URL("../profiles", import.meta.url));
 
 export const config = {
-  redisUrl: str("REDIS_URL", "redis://localhost:6379"),
   /** OrcaSlicer AppRun entrypoint inside the worker image. */
   orcaBin: str("ORCA_BIN", "/opt/orca/AppRun"),
   /** Committed, inheritance-flattened Bambu A1 profiles. */

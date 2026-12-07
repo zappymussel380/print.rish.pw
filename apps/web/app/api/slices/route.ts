@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { Prisma, prisma } from "@print/db";
+import { db, findSessionModel, findSlice, findSliceByKey, isUniqueViolation, json, newId } from "@print/db";
 import {
   assertConfigAvailable,
   type SliceJobData,
@@ -44,9 +44,7 @@ export async function POST(request: NextRequest) {
     return jsonError(422, "BAD_REQUEST", "Provide modelId and valid slice settings");
   }
   // Ownership: the model must belong to the caller's session.
-  const model = await prisma.uploadedModel.findFirst({
-    where: { id: modelId, sessionId },
-  });
+  const model = await findSessionModel(modelId, sessionId);
   if (!model) return jsonError(404, "NOT_FOUND", "Model not found in this session");
   const availability = await getCatalogAvailability();
   const settings = normalizeModelConfigLocks(parsed.data, model, availability.layerHeights);
@@ -58,9 +56,7 @@ export async function POST(request: NextRequest) {
 
   const key = sliceArtifactKey(model.format as "stl" | "3mf" | "obj" | "amf", settings, (await getPrinterProfile()).id);
 
-  const existing = await prisma.sliceResult.findUnique({
-    where: { fileHash_settingsKey: { fileHash: model.fileHash, settingsKey: key } },
-  });
+  const existing = await findSliceByKey(model.fileHash, key);
   if (existing) {
     // A previously failed slice is retried on explicit re-request.
     if (existing.status !== "FAILED") {
@@ -73,9 +69,12 @@ export async function POST(request: NextRequest) {
     }
     const attemptId = crypto.randomUUID();
     const progressUpdatedAt = new Date();
-    const retry = await prisma.sliceResult.updateMany({
-      where: { id: existing.id, attemptId: existing.attemptId, status: "FAILED" },
-      data: {
+    const retry = await db()
+      .updateTable("SliceResult")
+      .where("id", "=", existing.id)
+      .where("attemptId", "=", existing.attemptId)
+      .where("status", "=", "FAILED")
+      .set({
         attemptId,
         status: "QUEUED",
         progressPct: 0,
@@ -85,10 +84,10 @@ export async function POST(request: NextRequest) {
         errorCode: null,
         errorMessage: null,
         completedAt: null,
-      },
-    });
-    if (retry.count !== 1) {
-      const current = await prisma.sliceResult.findUnique({ where: { id: existing.id } });
+      })
+      .executeTakeFirst();
+    if (Number(retry.numUpdatedRows) !== 1) {
+      const current = await findSlice(existing.id);
       if (!current) {
         return jsonError(409, "SLICE_CHANGED", "Slice state changed; retry the request");
       }
@@ -99,7 +98,7 @@ export async function POST(request: NextRequest) {
       }
       return NextResponse.json(serializeSlice(current));
     }
-    // A retry has a fresh generation/job id. The prior BullMQ job may still be
+    // A retry has a fresh generation/job id. The prior queue job may still be
     // leaving its active state, but its worker writes are generation-gated and
     // cannot overwrite this attempt.
     await enqueue(existing.id, attemptId, model, key, settings);
@@ -123,21 +122,22 @@ export async function POST(request: NextRequest) {
   // (fileHash, settingsKey) unique constraint.
   let row;
   try {
-    row = await prisma.sliceResult.create({
-      data: {
+    row = await db()
+      .insertInto("SliceResult")
+      .values({
+        id: newId(),
         attemptId: crypto.randomUUID(),
         fileHash: model.fileHash,
         settingsKey: key,
-        settingsJson: settings as unknown as Prisma.InputJsonValue,
+        settingsJson: json(settings),
         status: "QUEUED",
         slicerVersion: "",
-      },
-    });
+      })
+      .returningAll()
+      .executeTakeFirstOrThrow();
   } catch (err) {
-    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
-      const winner = await prisma.sliceResult.findUnique({
-        where: { fileHash_settingsKey: { fileHash: model.fileHash, settingsKey: key } },
-      });
+    if (isUniqueViolation(err)) {
+      const winner = await findSliceByKey(model.fileHash, key);
       if (winner) {
         if (winner.status === "QUEUED" || winner.status === "RUNNING") {
           await enqueue(winner.id, winner.attemptId, model, key, settings, {
@@ -167,20 +167,16 @@ async function enqueue(
 
   if (options.ensureLiveJob) {
     const existingJob = await queue.getJob(jobId);
-    if (existingJob) {
-      const state = await existingJob.getState();
-      if (["active", "delayed", "prioritized", "waiting", "waiting-children"].includes(state)) {
-        return;
-      }
-    }
+    if (existingJob && (existingJob.state === "active" || existingJob.state === "waiting")) return;
 
-    // The worker writes the terminal database state before BullMQ marks the job
-    // completed. Re-check after observing a non-live (or missing) queue job so a
+    // The worker writes the terminal database state before the job row is
+    // marked completed. Re-check after observing a non-live (or missing) queue job so a
     // request with a stale RUNNING snapshot cannot remove/requeue completed work.
-    const current = await prisma.sliceResult.findUnique({
-      where: { id: sliceResultId },
-      select: { status: true, attemptId: true },
-    });
+    const current = await db()
+      .selectFrom("SliceResult")
+      .select(["status", "attemptId"])
+      .where("id", "=", sliceResultId)
+      .executeTakeFirst();
     if (
       !current ||
       current.attemptId !== attemptId ||

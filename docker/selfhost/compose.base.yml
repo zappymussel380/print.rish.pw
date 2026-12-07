@@ -34,11 +34,6 @@ services:
       resources:
         limits:
           cpus: "${SELFHOST_WORKER_CPUS:-4}"
-  postgres:
-    deploy:
-      resources:
-        limits:
-          cpus: "${SELFHOST_DB_CPUS:-2}"
 
   # One-off helper image (admin password hashing). Built on demand by
   # install.sh, run with no network, and removed again straight after.

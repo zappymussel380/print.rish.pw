@@ -1,18 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { useTestDatabase } from "@print/db/testing";
 
-const db = vi.hoisted(() => ({
-  update: vi.fn(),
-  findFirst: vi.fn(),
-}));
 const storage = vi.hoisted(() => ({
   openPrivateFile: vi.fn(),
   readPrivateFile: vi.fn(),
   removeQuietly: vi.fn(),
 }));
 
-vi.mock("@print/db", () => ({
-  prisma: { uploadedModel: { update: db.update, findFirst: db.findFirst } },
-}));
 vi.mock("@/lib/storage", () => ({
   thumbPath: (id: string) => `/data/uploads/thumbs/${id}.png`,
   openPrivateFile: storage.openPrivateFile,
@@ -27,6 +21,7 @@ const MODEL_ID = "11111111-1111-4111-8111-111111111111";
 describe("readThumbPng", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    useTestDatabase();
   });
 
   it("returns the PNG bytes of an owned thumbnail", async () => {
@@ -39,7 +34,6 @@ describe("readThumbPng", () => {
 
   it("returns null when no thumbnail can be resolved", async () => {
     storage.openPrivateFile.mockRejectedValue(new Error("ENOENT"));
-    db.findFirst.mockResolvedValue(null);
 
     expect(await readThumbPng(MODEL_ID, "a".repeat(64), null)).toBeNull();
   });

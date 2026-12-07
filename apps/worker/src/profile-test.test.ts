@@ -3,21 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { startingPreset } from "@print/shared";
+import { db } from "@print/db";
+import { insertProfile, useTestDatabase } from "@print/db/testing";
 
-const mocks = vi.hoisted(() => ({
-  findMany: vi.fn(),
-  updateMany: vi.fn(),
-  update: vi.fn(),
-  transaction: vi.fn(),
-}));
 
-vi.mock("@print/db", () => ({
-  Prisma: {},
-  prisma: {
-    slicerProfileUpload: { findMany: mocks.findMany, updateMany: mocks.updateMany, update: mocks.update },
-    $transaction: mocks.transaction,
-  },
-}));
 
 // config.ts reads its environment on import: slice into a scratch work root,
 // from the committed A1 set.
@@ -61,10 +50,15 @@ afterAll(() => {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mocks.transaction.mockResolvedValue([]);
-  mocks.updateMany.mockReturnValue({ op: "updateMany" });
-  mocks.update.mockImplementation((args: unknown) => ({ op: "update", args }));
+  useTestDatabase();
 });
+
+/** Queue `rows` as this batch's pending uploads. */
+async function pendingBatch(...rows: ReturnType<typeof row>[]) {
+  for (const r of rows) await insertProfile({ ...r, batchId: BATCH, status: "PENDING", originalName: "x.json" });
+}
+const upload = async (id: string) =>
+  (await db().selectFrom("SlicerProfileUpload").selectAll().where("id", "=", id).executeTakeFirst())!;
 
 describe("planBatch", () => {
   it("resolves a user preset through the system preset it's based on", () => {
@@ -132,10 +126,11 @@ describe("test slices", () => {
 });
 
 describe("processProfileBatch", () => {
-  const pending = [{ id: "a", slot: "filament:PLA", presetName: "My PLA", raw: myPla }];
+  const pending = row("a", "filament:PLA", myPla);
 
   it("tests the candidate set and makes the batch live", async () => {
-    mocks.findMany.mockResolvedValueOnce(pending).mockResolvedValueOnce([]);
+    await pendingBatch(pending);
+    await insertProfile({ id: "old-pla", slot: "filament:PLA", status: "ACTIVE", raw: {} });
     let seen: { dir: string; files: string[]; filament: Record<string, unknown> } | null = null;
     const slice = vi.fn(async (_input, settings, _workDir, _identity, _progress, set) => {
       const files = readdirSync(set.dir);
@@ -150,33 +145,33 @@ describe("processProfileBatch", () => {
     expect(seen!.files).toEqual(expect.arrayContaining(["machine.bbl-a1-04.json", "process.0.20.json", "printer.json"]));
     expect(seen!.filament).toMatchObject({ name: "My PLA", filament_flow_ratio: ["0.95"], compatible_printers: ["Bambu Lab A1 0.4 nozzle"] });
     expect(seen!.filament).not.toHaveProperty("post_process");
-    // The test set is gone, and the batch replaced what was live in one go.
+    // The test set is gone, and the batch replaced what was live.
     expect(readdirSync(join(work, "profile-sets"))).toEqual([]);
-    expect(mocks.updateMany).toHaveBeenCalledWith({ where: { status: "ACTIVE", slot: { in: ["filament:PLA"] } }, data: { status: "RETIRED" } });
-    expect(mocks.update).toHaveBeenCalledWith({
-      where: { id: "a" },
-      data: expect.objectContaining({ status: "ACTIVE", slot: "filament:PLA", testGrams: 3.1, meta: { presetName: "My PLA", plate: "Textured PEI Plate" } }),
+    expect((await upload("old-pla")).status).toBe("RETIRED");
+    expect(await upload("a")).toMatchObject({
+      status: "ACTIVE",
+      slot: "filament:PLA",
+      testGrams: 3.1,
+      error: null,
+      meta: { presetName: "My PLA", plate: "Textured PEI Plate" },
     });
-    expect(mocks.transaction).toHaveBeenCalledTimes(1);
   });
 
   it("records Orca's error and leaves the live set alone when the test slice fails", async () => {
-    mocks.findMany.mockResolvedValueOnce(pending).mockResolvedValueOnce([]);
+    await pendingBatch(pending);
+    await insertProfile({ id: "old-pla", slot: "filament:PLA", status: "ACTIVE", raw: {} });
     const slice = vi.fn(async () => ({ ok: false, errorCode: "SLICER_REJECTED_MODEL", errorMessage: "Nozzle temperature too low.", slicerVersion: "2.4.1", rawMeta: {} }));
 
     await processProfileBatch(BATCH, { index: () => index, slice, advanced: true });
 
-    expect(mocks.transaction).not.toHaveBeenCalled();
-    expect(mocks.updateMany).toHaveBeenLastCalledWith({
-      where: { batchId: BATCH, status: { in: ["PENDING", "TESTING"] } },
-      data: expect.objectContaining({ status: "FAILED", error: expect.stringMatching(/PLA at 0.20 mm.*Nozzle temperature too low/) }),
-    });
+    expect((await upload("old-pla")).status).toBe("ACTIVE");
+    expect(await upload("a")).toMatchObject({ status: "FAILED", error: expect.stringMatching(/PLA at 0.20 mm.*Nozzle temperature too low/) });
   });
 
   describe("on an install without advanced mode", () => {
     it("takes the shop's own material, started from an OrcaSlicer generic, and makes it live", async () => {
       const raw = startingPreset("PC-PBT-GF", "Generic PLA @System", 1.3);
-      mocks.findMany.mockResolvedValueOnce([row("c", "filament:OTHER_1", raw)]).mockResolvedValueOnce([]);
+      await pendingBatch(row("c", "filament:OTHER_1", raw));
       let filament: Record<string, unknown> | null = null;
       const slice = vi.fn(async (_input, settings, _workDir, _identity, _progress, set) => {
         expect(settings).toMatchObject({ material: "OTHER_1" });
@@ -194,30 +189,25 @@ describe("processProfileBatch", () => {
         filament_flow_ratio: ["0.98"],
         compatible_printers: ["Bambu Lab A1 0.4 nozzle"],
       });
-      expect(mocks.update).toHaveBeenCalledWith({
-        where: { id: "c" },
-        data: expect.objectContaining({ status: "ACTIVE", slot: "filament:OTHER_1", testGrams: 3.3 }),
-      });
+      expect(await upload("c")).toMatchObject({ status: "ACTIVE", slot: "filament:OTHER_1", testGrams: 3.3 });
     });
 
     it("refuses a preset for the printer or a stock material before slicing anything", async () => {
       for (const slot of ["filament:PLA", "process:200"]) {
-        mocks.findMany.mockResolvedValueOnce([row("a", slot, slot === "filament:PLA" ? myPla : { name: "p", inherits: "0.20mm Standard @Generic" })]);
+        useTestDatabase();
+        await pendingBatch(row("a", slot, slot === "filament:PLA" ? myPla : { name: "p", inherits: "0.20mm Standard @Generic" }));
         const slice = vi.fn();
         await processProfileBatch(BATCH, { index: () => index, slice, advanced: false });
         expect(slice, slot).not.toHaveBeenCalled();
-        expect(mocks.updateMany).toHaveBeenLastCalledWith(
-          expect.objectContaining({ data: expect.objectContaining({ status: "FAILED", error: expect.stringMatching(/Only your own materials/) }) }),
-        );
+        expect(await upload("a"), slot).toMatchObject({ status: "FAILED", error: expect.stringMatching(/Only your own materials/) });
       }
     });
 
     it("leaves presets from an earlier advanced-mode setup out of the test", async () => {
       const raw = startingPreset("ABS-CF", "Generic PLA @System");
       const klipper = index.flattenPreset("machine", { name: "Leftover", inherits: "Generic Klipper Printer 0.4 nozzle" }, []);
-      mocks.findMany
-        .mockResolvedValueOnce([row("c", "filament:OTHER_2", raw)])
-        .mockResolvedValueOnce([{ id: "old", slot: "machine", meta: { presetName: "Leftover" }, flattened: klipper }]);
+      await pendingBatch(row("c", "filament:OTHER_2", raw));
+      await insertProfile({ id: "old", slot: "machine", status: "ACTIVE", raw: {}, meta: { presetName: "Leftover" }, flattened: klipper });
       let machine: Record<string, unknown> | null = null;
       const slice = vi.fn(async (_input, _settings, _workDir, _identity, _progress, set) => {
         machine = JSON.parse(readFileSync(join(set.dir, "machine.bbl-a1-04.json"), "utf8"));
@@ -229,12 +219,10 @@ describe("processProfileBatch", () => {
   });
 
   it("fails an unusable upload before slicing anything", async () => {
-    mocks.findMany.mockResolvedValueOnce([{ ...pending[0], slot: "machine" }]);
+    await pendingBatch({ ...pending, slot: "machine" });
     const slice = vi.fn();
     await processProfileBatch(BATCH, { index: () => index, slice, advanced: true });
     expect(slice).not.toHaveBeenCalled();
-    expect(mocks.updateMany).toHaveBeenLastCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ status: "FAILED", error: expect.stringMatching(/filament preset; this slot needs a printer/) }) }),
-    );
+    expect(await upload("a")).toMatchObject({ status: "FAILED", error: expect.stringMatching(/filament preset; this slot needs a printer/) });
   });
 });

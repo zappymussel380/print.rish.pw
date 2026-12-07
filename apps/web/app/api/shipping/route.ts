@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { prisma } from "@print/db";
+import { findSessionModel, findSliceByKey } from "@print/db";
 import {
   assertConfigAvailable,
   modelConfigSchema,
@@ -88,7 +88,7 @@ async function rebuildTotals(
   const printerId = (await getPrinterProfile()).id;
   for (const line of lines) {
     const { modelId, ...rawConfig } = line;
-    const model = await prisma.uploadedModel.findFirst({ where: { id: modelId, sessionId } });
+    const model = await findSessionModel(modelId, sessionId);
     if (!model) return null;
     const config = normalizeModelConfigLocks(rawConfig, model, availability.layerHeights);
     if (!assertConfigAvailable(config, availability).ok) return null;
@@ -96,18 +96,11 @@ async function rebuildTotals(
     if (seen.has(lineKey)) continue;
     seen.add(lineKey);
 
-    const slice = await prisma.sliceResult.findUnique({
-      where: {
-        fileHash_settingsKey: {
-          fileHash: model.fileHash,
-          settingsKey: sliceArtifactKey(
+    const slice = await findSliceByKey(model.fileHash, sliceArtifactKey(
             model.format as "stl" | "3mf" | "obj" | "amf",
             config,
             printerId,
-          ),
-        },
-      },
-    });
+          ));
     if (!slice || slice.status !== "DONE" || slice.filamentGrams == null) return null;
 
     inputs.push({

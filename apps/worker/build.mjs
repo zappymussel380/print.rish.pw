@@ -7,11 +7,7 @@ import { build } from "esbuild";
 // The deployed node_modules is not hoisted, so only the worker's own
 // package.json dependencies are resolvable from the app root at runtime:
 // those stay external, while the workspace packages' third-party deps
-// (zod, @xmldom/xmldom) are bundled in. Prisma 7's generated client is plain
-// TypeScript with no engine binary, so it is simply bundled like any other
-// workspace source; its runtime (@prisma/client) and the pg driver adapter are
-// declared as worker dependencies so they stay external and get installed into
-// the image by `pnpm deploy --prod`.
+// (zod, @xmldom/xmldom, kysely) are bundled in.
 const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8"));
 const runtimeDeps = new Set(
   Object.entries(pkg.dependencies)

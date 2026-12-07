@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { NextRequest } from "next/server";
 import { defaultAvailability, defaultMaterialHelper } from "@print/shared";
+import { settingKeys, useTestDatabase } from "@print/db/testing";
 
-const db = vi.hoisted(() => ({ rows: new Map<string, unknown>(), upsert: vi.fn() }));
 const apiUtil = vi.hoisted(() => ({
   requireAdminApi: vi.fn(async (): Promise<Response | null> => null),
   jsonError: (status: number, code: string, message: string) => Response.json({ error: { code, message } }, { status }),
@@ -10,18 +10,6 @@ const apiUtil = vi.hoisted(() => ({
 }));
 const origin = vi.hoisted(() => ({ ok: true }));
 
-vi.mock("@print/db", () => ({
-  prisma: {
-    appSetting: {
-      findUnique: vi.fn(async ({ where }: { where: { key: string } }) => (db.rows.has(where.key) ? { value: db.rows.get(where.key) } : null)),
-      upsert: db.upsert.mockImplementation(async ({ where, update }: { where: { key: string }; update: { value: unknown } }) => {
-        db.rows.set(where.key, update.value);
-        return {};
-      }),
-    },
-  },
-  Prisma: {},
-}));
 vi.mock("@/lib/api-util", () => apiUtil);
 vi.mock("@/lib/security", () => ({ assertSameOrigin: () => origin.ok }));
 
@@ -32,8 +20,7 @@ const req = {} as NextRequest;
 const body = (value: unknown) => apiUtil.readJsonBody.mockResolvedValueOnce({ ok: true, value });
 
 beforeEach(() => {
-  db.rows.clear();
-  db.upsert.mockClear();
+  useTestDatabase();
   apiUtil.requireAdminApi.mockResolvedValue(null);
   origin.ok = true;
 });
@@ -68,7 +55,7 @@ describe("/api/admin/material-helper", () => {
     expect((await route.PUT(req)).status).toBe(403);
     apiUtil.requireAdminApi.mockResolvedValue(Response.json({}, { status: 401 }));
     expect((await route.GET()).status).toBe(401);
-    expect(db.upsert).not.toHaveBeenCalled();
+    expect(await settingKeys()).toEqual([]);
   });
 });
 

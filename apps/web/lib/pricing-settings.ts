@@ -1,6 +1,6 @@
 import { cache } from "react";
 import { getPrinterProfile, getPrinterSpec } from "./printer";
-import { Prisma, prisma } from "@print/db";
+import { getSettingRow, putSetting } from "@print/db";
 import {
   type PricingInput,
   type PrinterProfileSpec,
@@ -18,7 +18,7 @@ export const PRICING_KEY = "pricing";
 export const getPricing = cache(async (): Promise<PricingSettings> => {
   const printer = await getPrinterProfile().catch(() => getPrinterSpec());
   try {
-    const row = await prisma.appSetting.findUnique({ where: { key: PRICING_KEY } });
+    const row = await getSettingRow(PRICING_KEY);
     return withPrinter(normalizePricing(row?.value ?? null), printer);
   } catch {
     // Pricing must never take the site down: fall back to the code defaults,
@@ -46,11 +46,7 @@ function withPrinter(settings: PricingSettings, spec: PrinterProfileSpec): Prici
  *  later change to a code default never silently reprices a shop. */
 export async function savePricing(input: PricingInput): Promise<PricingSettings> {
   const normalized = normalizePricing(input);
-  const value = toPricingInput(normalized) as unknown as Prisma.InputJsonObject;
-  await prisma.appSetting.upsert({
-    where: { key: PRICING_KEY },
-    create: { key: PRICING_KEY, value },
-    update: { value },
-  });
+  const value = toPricingInput(normalized);
+  await putSetting(PRICING_KEY, value);
   return normalized;
 }
