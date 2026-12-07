@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { Prisma, prisma } from "@print/db";
+import { db, json } from "@print/db";
 import {
   PROFILE_SLOTS,
   filamentPresetFacts,
@@ -72,23 +72,13 @@ export async function getSlicerProfilesState(): Promise<SlicerProfilesState> {
   const [printer, { customMaterials }, rows] = await Promise.all([
     getPrinterProfile(),
     getStoredCatalogAvailability(),
-    prisma.slicerProfileUpload.findMany({
-      where: { status: { not: "RETIRED" } },
-      orderBy: { createdAt: "desc" },
-      take: 200,
-      select: {
-        id: true,
-        batchId: true,
-        slot: true,
-        originalName: true,
-        presetName: true,
-        status: true,
-        error: true,
-        testGrams: true,
-        createdAt: true,
-        checkedAt: true,
-      },
-    }),
+    db()
+      .selectFrom("SlicerProfileUpload")
+      .select(["id", "batchId", "slot", "originalName", "presetName", "status", "error", "testGrams", "createdAt", "checkedAt"])
+      .where("status", "!=", "RETIRED")
+      .orderBy("createdAt", "desc")
+      .limit(200)
+      .execute(),
   ]);
   // Density and starting generic of the live and in-test filament presets —
   // read here, so the browser never gets the presets themselves.
@@ -98,18 +88,16 @@ export async function getSlicerProfilesState(): Promise<SlicerProfilesState> {
   const factRows =
     factIds.length === 0
       ? []
-      : await prisma.slicerProfileUpload.findMany({
-          where: { id: { in: factIds } },
-          select: { id: true, raw: true, flattened: true },
-        });
+      : await db().selectFrom("SlicerProfileUpload").select(["id", "raw", "flattened"]).where("id", "in", factIds).execute();
   const facts = new Map(factRows.map((r) => [r.id, filamentPresetFacts(r.raw, r.flattened)]));
   // Retired rows only matter for describing recent uploads that were replaced.
   const batchIds = [...new Set(rows.map((r) => r.batchId))].slice(0, RECENT_BATCHES);
-  const batchRows = await prisma.slicerProfileUpload.findMany({
-    where: { batchId: { in: batchIds } },
-    orderBy: { createdAt: "asc" },
-    select: { batchId: true, slot: true, originalName: true, presetName: true, status: true, error: true, createdAt: true },
-  });
+  const batchRows = await db()
+    .selectFrom("SlicerProfileUpload")
+    .select(["batchId", "slot", "originalName", "presetName", "status", "error", "createdAt"])
+    .where("batchId", "in", batchIds)
+    .orderBy("createdAt", "asc")
+    .execute();
 
   const slots = PROFILE_SLOTS.filter((slot) => slotInScope(slot, advanced)).map((slot): SlicerProfileSlotState => {
     const live = rows.find((r) => r.slot === slot && r.status === "ACTIVE");
@@ -173,24 +161,30 @@ export async function getSlicerProfilesState(): Promise<SlicerProfilesState> {
 /** Store an upload as one batch and queue its test slice. */
 export async function queueProfileUpload(upload: ParsedUpload, originalName: string): Promise<void> {
   const batchId = randomUUID();
-  await prisma.slicerProfileUpload.createMany({
-    data: upload.presets.map((preset) => ({
-      id: randomUUID(),
-      batchId,
-      slot: preset.slot,
-      originalName,
-      presetName: preset.name,
-      raw: preset.raw as Prisma.InputJsonObject,
-      status: "PENDING" as const,
-    })),
-  });
+  if (upload.presets.length > 0) {
+    await db()
+      .insertInto("SlicerProfileUpload")
+      .values(
+        upload.presets.map((preset) => ({
+          id: randomUUID(),
+          batchId,
+          slot: preset.slot,
+          originalName,
+          presetName: preset.name,
+          raw: json(preset.raw),
+          status: "PENDING" as const,
+        })),
+      )
+      .execute();
+  }
   try {
     await getSlicerProfileQueue().add("test", { batchId }, { jobId: slicerProfileJobId(batchId) });
   } catch (error) {
-    await prisma.slicerProfileUpload.updateMany({
-      where: { batchId },
-      data: { status: "FAILED", error: "The test slice couldn't be queued. Try again in a minute.", checkedAt: new Date() },
-    });
+    await db()
+      .updateTable("SlicerProfileUpload")
+      .set({ status: "FAILED", error: "The test slice couldn't be queued. Try again in a minute.", checkedAt: new Date() })
+      .where("batchId", "=", batchId)
+      .execute();
     throw error;
   }
 }
@@ -198,9 +192,11 @@ export async function queueProfileUpload(upload: ParsedUpload, originalName: str
 /** Put a slot back on the installed preset. */
 export async function revertToInstalled(slot: string): Promise<boolean> {
   if (!isProfileSlot(slot)) return false;
-  await prisma.slicerProfileUpload.updateMany({
-    where: { slot, status: "ACTIVE" },
-    data: { status: "RETIRED", checkedAt: new Date() },
-  });
+  await db()
+    .updateTable("SlicerProfileUpload")
+    .set({ status: "RETIRED", checkedAt: new Date() })
+    .where("slot", "=", slot)
+    .where("status", "=", "ACTIVE")
+    .execute();
   return true;
 }

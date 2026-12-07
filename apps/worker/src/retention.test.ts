@@ -3,6 +3,8 @@ import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { closeDatabase, findModel, findQuotation, putSetting, useDatabase } from "@print/db";
+import { insertModel, insertQuotation, useTestDatabase } from "@print/db/testing";
 
 const LIVE_ID = "11111111-1111-4111-8111-111111111111";
 const DEAD_ID = "22222222-2222-4222-8222-222222222222";
@@ -10,32 +12,8 @@ const STALE_ID = "33333333-3333-4333-8333-333333333333";
 
 const mocks = vi.hoisted(() => ({
   state: { dir: "", pdfDir: "" },
-  modelFindMany: vi.fn(),
-  modelFindUnique: vi.fn(),
-  modelDeleteMany: vi.fn(),
-  modelUpdateMany: vi.fn(),
-  quotationFindMany: vi.fn(),
-  quotationDeleteMany: vi.fn(),
-  itemCount: vi.fn(),
-  settingFindUnique: vi.fn(),
 }));
 
-vi.mock("@print/db", () => ({
-  prisma: {
-    uploadedModel: {
-      findMany: mocks.modelFindMany,
-      findUnique: mocks.modelFindUnique,
-      deleteMany: mocks.modelDeleteMany,
-      updateMany: mocks.modelUpdateMany,
-    },
-    quotation: {
-      findMany: mocks.quotationFindMany,
-      deleteMany: mocks.quotationDeleteMany,
-    },
-    quotationItem: { count: mocks.itemCount },
-    appSetting: { findUnique: mocks.settingFindUnique },
-  },
-}));
 
 vi.mock("./config.js", () => ({
   config: {
@@ -69,14 +47,7 @@ beforeEach(async () => {
   mocks.state.pdfDir = join(mocks.state.dir, "pdfs");
   await mkdir(join(mocks.state.dir, "thumbs"));
   await mkdir(mocks.state.pdfDir);
-  mocks.modelFindMany.mockResolvedValue([]);
-  mocks.modelFindUnique.mockResolvedValue(null);
-  mocks.modelDeleteMany.mockResolvedValue({ count: 1 });
-  mocks.modelUpdateMany.mockResolvedValue({ count: 1 });
-  mocks.quotationFindMany.mockResolvedValue([]);
-  mocks.quotationDeleteMany.mockResolvedValue({ count: 1 });
-  mocks.itemCount.mockResolvedValue(0);
-  mocks.settingFindUnique.mockResolvedValue(null);
+  useTestDatabase();
 });
 
 afterEach(async () => {
@@ -89,25 +60,19 @@ describe("retention and STEP sources", () => {
     const source = join(mocks.state.dir, `${STALE_ID}.step`);
     await putOld(stored);
     await putOld(source);
-    mocks.modelFindMany.mockImplementation(async (args: { where?: { createdAt?: unknown } }) => {
-      if (args?.where?.createdAt && !mocks.modelFindMany.mock.settledResults.length) {
-        return [
-          {
-            id: STALE_ID,
-            format: "stl",
-            sourceFormat: "step",
-            storedPath: stored,
-            thumbPath: null,
-          },
-        ];
-      }
-      return [];
+    await insertModel({
+      id: STALE_ID,
+      format: "stl",
+      sourceFormat: "step",
+      storedPath: stored,
+      createdAt: new Date(Date.now() - 2 * 86_400_000),
     });
 
     await runRetention(log, POLICY);
 
     expect(existsSync(stored)).toBe(false);
     expect(existsSync(source)).toBe(false);
+    expect(await findModel(STALE_ID)).toBeNull();
   });
 
   it("keeps live STEP sources and reaps orphaned ones", async () => {
@@ -117,21 +82,8 @@ describe("retention and STEP sources", () => {
     await putOld(liveStored);
     await putOld(liveSource);
     await putOld(deadSource);
-    mocks.modelFindMany.mockImplementation(async (args: { where?: { id?: { in?: string[] } } }) => {
-      const ids = args?.where?.id?.in;
-      if (!ids) return [];
-      return ids.includes(LIVE_ID)
-        ? [
-            {
-              id: LIVE_ID,
-              format: "stl",
-              sourceFormat: "step",
-              storedPath: liveStored,
-              thumbPath: null,
-            },
-          ]
-        : [];
-    });
+    // Uploaded just now: neither stale nor orphaned.
+    await insertModel({ id: LIVE_ID, format: "stl", sourceFormat: "step", storedPath: liveStored });
 
     await runRetention(log, POLICY);
 
@@ -177,7 +129,7 @@ describe("retention and STEP sources", () => {
 
     await runRetention(log, POLICY, {
       liveTmpNames: async () => {
-        throw new Error("redis down");
+        throw new Error("database busy");
       },
     });
 
@@ -188,34 +140,37 @@ describe("retention and STEP sources", () => {
 describe("the owner's retention settings", () => {
   it("use the environment until saved, then the saved days", async () => {
     expect(await loadRetentionPolicy(log)).toEqual({ uploadRetentionHours: 24, fileRetentionDays: 30, quotationRetentionDays: 90 });
-    mocks.settingFindUnique.mockResolvedValue({ value: { uploadRetentionDays: 3, fileRetentionDays: 60, quotationRetentionDays: null } });
+    await putSetting("retention", { uploadRetentionDays: 3, fileRetentionDays: 60, quotationRetentionDays: null });
     expect(await loadRetentionPolicy(log)).toEqual({ uploadRetentionHours: 72, fileRetentionDays: 60, quotationRetentionDays: null });
   });
 
   it("skip the sweep when the settings can't be read, rather than delete on a guess", async () => {
-    mocks.settingFindUnique.mockRejectedValue(new Error("permission denied for table AppSetting"));
+    // A database without the schema: the settings read fails.
+    closeDatabase();
+    useDatabase(":memory:");
     expect(await loadRetentionPolicy(log)).toBeNull();
   });
 
-  it("never delete quotations when kept for good, or on a purge", async () => {
-    const finished = { id: "q1", number: "RSP-2026-0001", items: [], status: "COMPLETED" };
-    mocks.quotationFindMany.mockResolvedValueOnce([finished]).mockResolvedValue([]);
-    await runRetention(log, { ...POLICY, quotationRetentionDays: null });
-    expect(mocks.quotationDeleteMany).not.toHaveBeenCalled();
+  const finishedLongAgo = () =>
+    insertQuotation({ id: "q1", number: "RSP-2026-0001", status: "COMPLETED", updatedAt: new Date(Date.now() - 200 * 86_400_000) });
 
-    mocks.quotationFindMany.mockReset().mockResolvedValueOnce([finished]).mockResolvedValue([]);
+  it("never delete quotations when kept for good, or on a purge", async () => {
+    await finishedLongAgo();
+    await runRetention(log, { ...POLICY, quotationRetentionDays: null });
+    expect(await findQuotation("q1")).not.toBeNull();
+
     const report = await runRetention(log, POLICY, { purgeOnly: true });
-    expect(mocks.quotationDeleteMany).not.toHaveBeenCalled();
+    expect(await findQuotation("q1")).not.toBeNull();
     expect(report.deletedQuotations).toBe(0);
   });
 
   it("still delete finished quotations past the saved days", async () => {
-    mocks.quotationFindMany
-      .mockResolvedValueOnce([]) // files stage
-      .mockResolvedValueOnce([{ id: "q1", number: "RSP-2026-0001", items: [] }])
-      .mockResolvedValue([]);
+    await finishedLongAgo();
+    // Recent, or not finished: kept.
+    await insertQuotation({ status: "DELIVERED" });
+    await insertQuotation({ status: "PRINTING", updatedAt: new Date(Date.now() - 200 * 86_400_000) });
     const report = await runRetention(log, POLICY);
-    expect(mocks.quotationDeleteMany).toHaveBeenCalledOnce();
+    expect(await findQuotation("q1")).toBeNull();
     expect(report.deletedQuotations).toBe(1);
   });
 });

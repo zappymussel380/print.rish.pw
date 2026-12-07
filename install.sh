@@ -657,18 +657,8 @@ configure_env() {
 }
 
 generate_secrets() {
-  # Only ever generated once: rotating them on a re-run would lock the
-  # database out of its own data.
-  if [ -z "${CFG[POSTGRES_PASSWORD]:-}" ]; then
-    local owner web worker
-    owner=$(rand_hex 32); web=$(rand_hex 32); worker=$(rand_hex 32)
-    CFG[POSTGRES_PASSWORD]=$owner
-    CFG[MIGRATION_DATABASE_URL]="postgresql://${CFG[POSTGRES_USER]}:$owner@postgres:5432/${CFG[POSTGRES_DB]}"
-    CFG[DATABASE_URL]="postgresql://print_web:$web@postgres:5432/${CFG[POSTGRES_DB]}"
-    CFG[WORKER_DATABASE_URL]="postgresql://print_worker:$worker@postgres:5432/${CFG[POSTGRES_DB]}"
-    ok "Database passwords generated"
-  fi
-  [ -n "${CFG[REDIS_PASSWORD]:-}" ] || CFG[REDIS_PASSWORD]=$(rand_hex 32)
+  # Only ever generated once: rotating it on a re-run would sign everyone out
+  # and break every quotation link already sent.
   [ -n "${CFG[SESSION_SECRET]:-}" ] || CFG[SESSION_SECRET]=$(rand_hex 32)
   # Compose refuses to even build with this unset. The real hash replaces the
   # marker once the tools image exists; web never starts with it (and would
@@ -716,71 +706,6 @@ set_admin_password() {
   CFG[ADMIN_PASSWORD_HASH]=$hash
   write_env
   ok "Admin password set"
-}
-
-# Postgres only reads POSTGRES_PASSWORD when it creates its database. The
-# project name is pinned ("print"), so a database left by an earlier install —
-# even one whose folder was deleted — is picked up again, still locked with
-# the password from that install's .env, and migrate fails with P1000. Find
-# that case before starting and let the owner keep the data or delete it.
-# The scripts below run inside the postgres container, so the credentials come
-# from its environment (this .env) and never appear on a command line.
-# shellcheck disable=SC2016
-PG_OWN_PASSWORD_WORKS='PGPASSWORD="$POSTGRES_PASSWORD" psql -X -h postgres -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atqc "select 1"'
-# shellcheck disable=SC2016
-PG_SOCKET_WORKS='psql -X -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atqc "select 1"'
-# shellcheck disable=SC2016
-PG_SET_OWN_PASSWORD='psql -X -q -v ON_ERROR_STOP=1 -v owner="$POSTGRES_USER" -v pw="$POSTGRES_PASSWORD" -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
-valid_existing_data() { [[ "$1" =~ ^(1|2|3|keep|delete|quit)$ ]]; }
-
-reconcile_database() {
-  local vol created waited=0 health typed
-  vol=$(docker volume ls -q --filter label=com.docker.compose.project=print \
-    --filter label=com.docker.compose.volume=pgdata 2>/dev/null | head -n1 || true)
-  [ -n "$vol" ] || return 0
-
-  dc up -d postgres </dev/null >/dev/null 2>&1 || die "The database didn't start. See: cd $ROOT_DIR && docker compose logs --tail 80 postgres"
-  while true; do
-    health=$(docker inspect -f '{{.State.Health.Status}}' "$(dc ps -q postgres 2>/dev/null)" 2>/dev/null || echo starting)
-    [ "$health" = healthy ] && break
-    [ "$waited" -ge 120 ] && die "The database didn't start. See: cd $ROOT_DIR && docker compose logs --tail 80 postgres"
-    sleep 3; waited=$((waited + 3))
-  done
-  # Over the network, as migrate connects: loopback connections are trusted
-  # and would pass whatever the password.
-  dc exec -T postgres sh -c "$PG_OWN_PASSWORD_WORKS" </dev/null >/dev/null 2>&1 && return 0
-
-  dc exec -T postgres sh -c "$PG_SOCKET_WORKS" </dev/null >/dev/null 2>&1 \
-    || die "This server has a database from an earlier install ($vol) that this installer can't use.
-  It doesn't have the '${CFG[POSTGRES_USER]}' user or the '${CFG[POSTGRES_DB]}' database.
-  To delete it and start fresh: cd $ROOT_DIR && docker compose down -v   (this deletes its data)"
-
-  created=$(docker volume inspect -f '{{.CreatedAt}}' "$vol" 2>/dev/null || true)
-  created=${created:0:16}
-  head_line "Database from an earlier install"
-  warn "This server still has the database of an earlier install${created:+ (created ${created/T/ })}."
-  hint "Docker keeps it after the install folder is deleted, but its password was in that"
-  hint "install's .env, so this one can't open it."
-  say "   1) Keep it — switch it to this install's password  ${C_DIM}(its quotes and uploads stay; the shop settings you entered replace its old ones)${C_OFF}"
-  say "   2) Delete it and start with an empty database  ${C_DIM}(also deletes its uploaded models and PDFs)${C_OFF}"
-  say "   3) Quit without changing anything"
-  ask EXISTING_DATA "Choose 1–3" 1 valid_existing_data "Please answer 1, 2 or 3."
-  case "${ANS[EXISTING_DATA]}" in
-    1|keep)
-      printf '%s\n' "ALTER ROLE :\"owner\" WITH PASSWORD :'pw';" \
-        | dc exec -T postgres sh -c "$PG_SET_OWN_PASSWORD" >/dev/null \
-        || die "Could not change the old database's password."
-      dc exec -T postgres sh -c "$PG_OWN_PASSWORD_WORKS" </dev/null >/dev/null 2>&1 \
-        || die "The old database still refuses this install's password."
-      ok "Kept the earlier database; it now uses this install's password" ;;
-    2|delete)
-      typed="${PS_CONFIRM_DELETE_TEXT:-}"
-      unattended || read -r -p "Type DELETE to confirm: " typed </dev/tty
-      [ "$typed" = "DELETE" ] || die "Nothing was deleted. Run this again to choose."
-      dc --profile tools down -v --remove-orphans
-      ok "Deleted the earlier install's data" ;;
-    *) die "Nothing was changed. Run this again to choose." ;;
-  esac
 }
 
 start_stack() {
@@ -1035,10 +960,10 @@ main() {
 # Everything after the questions; also where an interrupted install resumes.
 install_from_build() {
   render_caddyfile
-  # Before the long build: it may need an answer, and only uses the stock
-  # postgres image.
-  reconcile_database
   build_images
+  # An install from before SQLite, re-run: carry its PostgreSQL data across
+  # (needs the migrate image, so after the build).
+  postgres_cutover || die "Copying the existing data to SQLite failed; nothing was deleted. See docs/DATABASE.md."
   generate_printer_profiles || die "Pick another printer with: sudo $ROOT_DIR/install.sh (option 5)."
   set_admin_password
   start_stack

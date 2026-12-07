@@ -10,12 +10,11 @@
   "packageManager": "pnpm@11.12.0",
   "scripts": {
     "dev": "pnpm --parallel --filter @print/web --filter @print/worker dev",
-    "build": "pnpm --filter @print/db generate && pnpm -r build",
+    "build": "pnpm -r build",
     "test": "pnpm -r test",
     "lint": "pnpm -r lint",
     "typecheck": "pnpm -r typecheck",
-    "db:migrate": "pnpm --filter @print/db migrate:dev",
-    "db:generate": "pnpm --filter @print/db generate"
+    "db:migrate": "pnpm --filter @print/db migrate"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

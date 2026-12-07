@@ -1,7 +1,34 @@
 import { lstat, opendir, rm as removeTree, unlink } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { Logger } from "pino";
-import { prisma } from "@print/db";
+import { db, getSettingRow, modelNotQuoted, findModel } from "@print/db";
+
+const TERMINAL = ["COMPLETED", "DELIVERED", "CANCELLED"] as const;
+
+/** A page of finished quotations last changed before `cutoff`, by id, each
+ *  with the model ids of its items. */
+async function terminalQuotationsPage(cutoff: Date, afterId: string | undefined, take: number) {
+  let query = db()
+    .selectFrom("Quotation")
+    .select(["id", "number"])
+    .where("status", "in", [...TERMINAL])
+    .where("updatedAt", "<", cutoff)
+    .orderBy("id", "asc")
+    .limit(take);
+  if (afterId) query = query.where("id", ">", afterId);
+  const quotations = await query.execute();
+  if (quotations.length === 0) return [];
+  const items = await db()
+    .selectFrom("QuotationItem")
+    .select(["quotationId", "modelId"])
+    .where(
+      "quotationId",
+      "in",
+      quotations.map((q) => q.id),
+    )
+    .execute();
+  return quotations.map((q) => ({ ...q, items: items.filter((i) => i.quotationId === q.id) }));
+}
 import { UUID_PATTERN, normalizeRetention, toRetentionPolicy, type RetentionPolicy, type RetentionSettings } from "@print/shared";
 import { config } from "./config.js";
 
@@ -104,10 +131,11 @@ async function reconcileOrphans(
     cutoff,
     async (candidates) => {
       const ids = candidates.map((candidate) => candidate.name.slice(0, 36));
-      const models = await prisma.uploadedModel.findMany({
-        where: { id: { in: ids } },
-        select: { id: true, format: true, sourceFormat: true, storedPath: true },
-      });
+      const models = await db()
+        .selectFrom("UploadedModel")
+        .select(["id", "format", "sourceFormat", "storedPath"])
+        .where("id", "in", ids)
+        .execute();
       const keep = new Set<string>();
       for (const model of models) {
         const expected = expectedModelPath(model);
@@ -126,10 +154,7 @@ async function reconcileOrphans(
     cutoff,
     async (candidates) => {
       const ids = candidates.map((candidate) => candidate.name.slice(0, 36));
-      const models = await prisma.uploadedModel.findMany({
-        where: { id: { in: ids } },
-        select: { id: true, thumbPath: true },
-      });
+      const models = await db().selectFrom("UploadedModel").select(["id", "thumbPath"]).where("id", "in", ids).execute();
       return new Set(
         models
           .filter(
@@ -146,10 +171,11 @@ async function reconcileOrphans(
     cutoff,
     async (candidates) => {
       const numbers = candidates.map((candidate) => candidate.name.slice(0, -4));
-      const quotations = await prisma.quotation.findMany({
-        where: { number: { in: numbers } },
-        select: { number: true, pdfPath: true },
-      });
+      const quotations = await db()
+        .selectFrom("Quotation")
+        .select(["number", "pdfPath"])
+        .where("number", "in", numbers)
+        .execute();
       return new Set(
         quotations
           .filter(
@@ -214,7 +240,7 @@ export function envRetentionPolicy(): RetentionPolicy {
 export async function loadRetentionPolicy(log: Logger): Promise<RetentionPolicy | null> {
   const env = envRetentionPolicy();
   try {
-    const row = await prisma.appSetting.findUnique({ where: { key: "retention" } });
+    const row = await getSettingRow("retention");
     const fallback: RetentionSettings = {
       uploadRetentionDays: Math.max(1, Math.round(env.uploadRetentionHours / 24)),
       fileRetentionDays: env.fileRetentionDays,
@@ -261,24 +287,27 @@ export async function runRetention(
   let deletedUploads = 0;
   let afterUploadId: string | undefined;
   while (true) {
-    const staleUploads = await prisma.uploadedModel.findMany({
-      where: {
-        createdAt: { lt: uploadCutoff },
-        items: { none: {} },
-        ...(afterUploadId ? { id: { gt: afterUploadId } } : {}),
-      },
-      orderBy: { id: "asc" },
-      take: 250,
-    });
+    let staleQuery = db()
+      .selectFrom("UploadedModel")
+      .selectAll()
+      .where("createdAt", "<", uploadCutoff)
+      .where(modelNotQuoted)
+      .orderBy("id", "asc")
+      .limit(250);
+    if (afterUploadId) staleQuery = staleQuery.where("id", ">", afterUploadId);
+    const staleUploads = await staleQuery.execute();
     if (staleUploads.length === 0) break;
     afterUploadId = staleUploads.at(-1)!.id;
     for (const model of staleUploads) {
       // Atomically re-check that checkout has not attached the model since the
       // snapshot above. Delete the row first, then unlink only after we own it.
-      const { count } = await prisma.uploadedModel.deleteMany({
-        where: { id: model.id, createdAt: { lt: uploadCutoff }, items: { none: {} } },
-      });
-      if (count === 0) continue;
+      const deleted = await db()
+        .deleteFrom("UploadedModel")
+        .where("id", "=", model.id)
+        .where("createdAt", "<", uploadCutoff)
+        .where(modelNotQuoted)
+        .executeTakeFirst();
+      if (Number(deleted.numDeletedRows) === 0) continue;
       try {
         await rm(expectedModelPath(model));
         await rm(expectedSourcePath(model));
@@ -297,16 +326,7 @@ export async function runRetention(
   let purgedFiles = 0;
   let afterQuotationId: string | undefined;
   while (true) {
-    const terminal = await prisma.quotation.findMany({
-      where: {
-        status: { in: ["COMPLETED", "DELIVERED", "CANCELLED"] },
-        updatedAt: { lt: fileCutoff },
-        ...(afterQuotationId ? { id: { gt: afterQuotationId } } : {}),
-      },
-      include: { items: { select: { modelId: true } } },
-      orderBy: { id: "asc" },
-      take: 200,
-    });
+    const terminal = await terminalQuotationsPage(fileCutoff, afterQuotationId, 200);
     if (terminal.length === 0) break;
     afterQuotationId = terminal.at(-1)!.id;
     const modelIds = new Set<string>();
@@ -315,41 +335,40 @@ export async function runRetention(
     }
 
     for (const modelId of modelIds) {
-      const model = await prisma.uploadedModel.findUnique({ where: { id: modelId } });
+      const model = await findModel(modelId);
       if (!model?.storedPath) continue;
 
       // Legacy data may share a model across quotations. Retain it while any
       // reference is non-terminal or still inside its retention period.
-      const protectedReferences = await prisma.quotationItem.count({
-        where: {
-          modelId,
-          quotation: {
-            OR: [
-              { status: { notIn: ["COMPLETED", "DELIVERED", "CANCELLED"] } },
-              { updatedAt: { gte: fileCutoff } },
-            ],
-          },
-        },
-      });
-      if (protectedReferences > 0) continue;
+      const protectedReference = await db()
+        .selectFrom("QuotationItem as i")
+        .innerJoin("Quotation as q", "q.id", "i.quotationId")
+        .select("i.id")
+        .where("i.modelId", "=", modelId)
+        .where((eb) => eb.or([eb("q.status", "not in", [...TERMINAL]), eb("q.updatedAt", ">=", fileCutoff)]))
+        .executeTakeFirst();
+      if (protectedReference) continue;
 
-      const { count } = await prisma.uploadedModel.updateMany({
+      const cleared = await db()
+        .updateTable("UploadedModel")
+        .set({ storedPath: "", thumbPath: null })
+        .where("id", "=", modelId)
         // The admin API never reopens a terminal status. Reassert all
-        // references and their age in the same statement that clears paths.
-        where: {
-          id: modelId,
-          items: {
-            every: {
-              quotation: {
-                status: { in: ["COMPLETED", "DELIVERED", "CANCELLED"] },
-                updatedAt: { lt: fileCutoff },
-              },
-            },
-          },
-        },
-        data: { storedPath: "", thumbPath: null },
-      });
-      if (count === 0) continue;
+        // references and their age in the same statement that clears paths
+        // (no reference that is live or recent).
+        .where(({ not, exists, selectFrom }) =>
+          not(
+            exists(
+              selectFrom("QuotationItem as i")
+                .innerJoin("Quotation as q", "q.id", "i.quotationId")
+                .select("i.id")
+                .whereRef("i.modelId", "=", "UploadedModel.id")
+                .where((eb) => eb.or([eb("q.status", "not in", [...TERMINAL]), eb("q.updatedAt", ">=", fileCutoff)])),
+            ),
+          ),
+        )
+        .executeTakeFirst();
+      if (Number(cleared.numUpdatedRows) === 0) continue;
       try {
         await rm(expectedModelPath(model));
         await rm(expectedSourcePath(model));
@@ -371,16 +390,7 @@ export async function runRetention(
   let deletedQuotationModels = 0;
   let afterExpiredQuotationId: string | undefined;
   while (quotationDays !== null) {
-    const expired = await prisma.quotation.findMany({
-      where: {
-        status: { in: ["COMPLETED", "DELIVERED", "CANCELLED"] },
-        updatedAt: { lt: quotationCutoff },
-        ...(afterExpiredQuotationId ? { id: { gt: afterExpiredQuotationId } } : {}),
-      },
-      include: { items: { select: { modelId: true } } },
-      orderBy: { id: "asc" },
-      take: 200,
-    });
+    const expired = await terminalQuotationsPage(quotationCutoff, afterExpiredQuotationId, 200);
     if (expired.length === 0) break;
     afterExpiredQuotationId = expired.at(-1)!.id;
 
@@ -390,14 +400,13 @@ export async function runRetention(
       // Reassert the terminal state and age while claiming the destructive
       // action. A concurrent manual delete wins with count=0; no files are
       // touched unless this sweep deleted the quotation row and its cascades.
-      const { count } = await prisma.quotation.deleteMany({
-        where: {
-          id: quotation.id,
-          status: { in: ["COMPLETED", "DELIVERED", "CANCELLED"] },
-          updatedAt: { lt: quotationCutoff },
-        },
-      });
-      if (count === 0) continue;
+      const deletedQuotation = await db()
+        .deleteFrom("Quotation")
+        .where("id", "=", quotation.id)
+        .where("status", "in", [...TERMINAL])
+        .where("updatedAt", "<", quotationCutoff)
+        .executeTakeFirst();
+      if (Number(deletedQuotation.numDeletedRows) === 0) continue;
       deletedQuotations += 1;
 
       try {
@@ -410,15 +419,13 @@ export async function runRetention(
       }
 
       for (const modelId of modelIds) {
-        const model = await prisma.uploadedModel.findUnique({ where: { id: modelId } });
+        const model = await findModel(modelId);
         if (!model) continue;
 
         // A model shared with another quotation remains durable. Claim the
         // orphan atomically before unlinking so a concurrent attachment wins.
-        const { count: deletedModels } = await prisma.uploadedModel.deleteMany({
-          where: { id: modelId, items: { none: {} } },
-        });
-        if (deletedModels === 0) continue;
+        const deletedModel = await db().deleteFrom("UploadedModel").where("id", "=", modelId).where(modelNotQuoted).executeTakeFirst();
+        if (Number(deletedModel.numDeletedRows) === 0) continue;
         deletedQuotationModels += 1;
         try {
           await rm(expectedModelPath(model));

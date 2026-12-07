@@ -1,5 +1,5 @@
 import { cache } from "react";
-import { Prisma, prisma } from "@print/db";
+import { getSettingRow, putSetting } from "@print/db";
 import {
   normalizeRecentPrints,
   type RecentPrint,
@@ -13,7 +13,7 @@ export const RECENT_PRINTS_KEY = "recentPrints";
  *  dedupes the read within a single request (page + its API calls). */
 export const getRecentPrints = cache(async (): Promise<RecentPrint[]> => {
   try {
-    const row = await prisma.appSetting.findUnique({ where: { key: RECENT_PRINTS_KEY } });
+    const row = await getSettingRow(RECENT_PRINTS_KEY);
     return normalizeRecentPrints(row?.value ?? null);
   } catch {
     // A gallery is decoration. A read failure must never take the homepage
@@ -26,11 +26,7 @@ export const getRecentPrints = cache(async (): Promise<RecentPrint[]> => {
  *  stored row is always valid and free of unusable entries. */
 export async function saveRecentPrints(input: RecentPrintsInput): Promise<RecentPrint[]> {
   const normalized = normalizeRecentPrints(input);
-  const value = { prints: normalized } as unknown as Prisma.InputJsonObject;
-  await prisma.appSetting.upsert({
-    where: { key: RECENT_PRINTS_KEY },
-    create: { key: RECENT_PRINTS_KEY, value },
-    update: { value },
-  });
+  const value = { prints: normalized };
+  await putSetting(RECENT_PRINTS_KEY, value);
   return normalized;
 }

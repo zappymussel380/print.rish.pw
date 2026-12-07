@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { prisma } from "@print/db";
+import { db, getSettings } from "@print/db";
 import {
   availabilitySchema,
   faqSettingsSchema,
@@ -114,12 +114,14 @@ function exportSection(name: BackupSection, value: unknown): unknown {
 export async function buildBackup(now = new Date()): Promise<SettingsBackup> {
   const keys = SECTION_NAMES.map((name) => BACKUP_SECTIONS[name].key);
   const [rows, presets] = await Promise.all([
-    prisma.appSetting.findMany({ where: { key: { in: keys } } }),
-    prisma.slicerProfileUpload.findMany({
-      where: { status: "ACTIVE", slot: { not: null } },
-      select: { slot: true, presetName: true, originalName: true, raw: true },
-      orderBy: { slot: "asc" },
-    }),
+    getSettings(keys),
+    db()
+      .selectFrom("SlicerProfileUpload")
+      .select(["slot", "presetName", "originalName", "raw"])
+      .where("status", "=", "ACTIVE")
+      .where("slot", "is not", null)
+      .orderBy("slot", "asc")
+      .execute(),
   ]);
   const sections: SettingsBackup["sections"] = {};
   for (const name of SECTION_NAMES) {
@@ -319,10 +321,12 @@ export async function restoreBackup(raw: unknown): Promise<RestoreReport> {
 async function restorePresets(presets: z.infer<typeof presetSchema>[], report: RestoreReport): Promise<void> {
   if (presets.length === 0) return;
   const advanced = advancedProfilesEnabled();
-  const live = await prisma.slicerProfileUpload.findMany({
-    where: { status: "ACTIVE", slot: { not: null } },
-    select: { slot: true, raw: true },
-  });
+  const live = await db()
+    .selectFrom("SlicerProfileUpload")
+    .select(["slot", "raw"])
+    .where("status", "=", "ACTIVE")
+    .where("slot", "is not", null)
+    .execute();
   for (const preset of presets) {
     const what = `Preset "${preset.presetName}"`;
     if (!isProfileSlot(preset.slot)) {

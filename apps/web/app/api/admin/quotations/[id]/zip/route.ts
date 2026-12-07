@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { prisma } from "@print/db";
+import { findQuotationWithItemRefs } from "@print/db";
 import { UUID_RE } from "@print/shared";
 import { contentDispositionFilename, jsonError, requireAdminApi } from "@/lib/api-util";
 import { env } from "@/lib/env";
@@ -26,10 +26,7 @@ export async function GET(_request: NextRequest, ctx: { params: Promise<{ id: st
   const { id } = await ctx.params;
   if (!UUID_RE.test(id)) return jsonError(404, "NOT_FOUND", "Quotation not found");
 
-  const quotation = await prisma.quotation.findUnique({
-    where: { id },
-    include: { items: { include: { model: true } } },
-  });
+  const quotation = await findQuotationWithItemRefs({ id });
   if (!quotation) return jsonError(404, "NOT_FOUND", "Quotation not found");
 
   // Plan the whole manifest before streaming: every file is opened (and its

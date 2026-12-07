@@ -2,64 +2,69 @@
 
 ## Backups
 
-Durable state includes PostgreSQL (quotation/customer PII and slice cache),
-uploads/thumbnails, and PDFs. Database dumps and PDFs are sensitive even when
-model files have expired.
+Durable state is the SQLite database (`db` volume: quotation/customer PII, slice
+cache, settings), uploads/thumbnails, and PDFs. Database snapshots and PDFs are
+sensitive even when model files have expired.
 
-Create backups through a same-directory temporary file, publishing the dump by
-atomic rename only after `pg_dump` succeeds and produces non-empty output:
+Snapshot the database through a same-directory temporary file, publishing it by
+atomic rename only after the snapshot succeeds and is non-empty. `backup` uses
+`VACUUM INTO`, which is consistent while web and worker keep running:
 
 ```bash
 (
   set -eu
   umask 077
-  backup="postgres-$(date -u +%FT%H%M%SZ).dump"
+  backup="print-$(date -u +%FT%H%M%SZ).sqlite"
   tmp="$(mktemp "./.${backup}.tmp.XXXXXX")"
   trap 'rm -f -- "$tmp"' EXIT
   trap 'exit 1' HUP INT TERM
 
-  if docker compose exec -T postgres sh -c \
-      'exec pg_dump --format=custom -U "$POSTGRES_USER" "$POSTGRES_DB"' \
-      > "$tmp" && test -s "$tmp"; then
+  if docker compose run --rm -T --no-deps migrate backup </dev/null > "$tmp" && test -s "$tmp"; then
     mv -- "$tmp" "$backup"
     trap - EXIT HUP INT TERM
   else
-    echo "PostgreSQL backup failed; no final dump was published" >&2
+    echo "SQLite backup failed; no final snapshot was published" >&2
     exit 1
   fi
 )
 ```
 
-Encrypt uploads/PDFs and the dump, copy them to immutable/off-host storage whose
-credentials are unavailable to the application host, enforce retention, and
-alert on backup age/failure. Same-host snapshots help recovery but are not
-backups. Restore a sample regularly into an isolated database and verify rows,
+Encrypt uploads/PDFs and the snapshot, copy them to immutable/off-host storage
+whose credentials are unavailable to the application host, enforce retention,
+and alert on backup age/failure. Same-host snapshots help recovery but are not
+backups. Restore a sample regularly into an isolated stack and verify rows,
 PDFs, and model files; an untested backup is unverified.
 
-A complete point-in-time set contains the PostgreSQL custom dump,
-`uploads.tar.gz`, `pdfs.tar.gz`, and a checksum manifest. A database-only dump
-is incomplete. Quiesce writes by stopping proxy, web, and worker while leaving
-PostgreSQL running; create all three artifacts in that window, then restart the
-services immediately. The transfer commands in
+A complete point-in-time set contains the SQLite snapshot, `uploads.tar.gz`,
+`pdfs.tar.gz`, and a checksum manifest. A database-only snapshot is incomplete.
+Quiesce writes by stopping proxy, web, and worker; create all three artifacts
+in that window, then restart the services immediately. The transfer commands in
 [STORAGE_VAULT_LXC.md](STORAGE_VAULT_LXC.md#6-move-data-from-the-current-lxc)
 show the archive shape. Publish artifacts only after non-empty checks,
-`pg_restore --list`, tar listing, and `sha256sum -c` all pass.
+`PRAGMA integrity_check` on the snapshot, tar listing, and `sha256sum -c` all
+pass.
 
 ## Restore drills
 
-Use a fresh isolated PostgreSQL instance and fresh upload/PDF storage, never the
-live volumes. Verify the manifest before extraction, restore numeric ownership
-to `1001:1001`, directories to `0700`, and files to `0600`. Run `pg_restore`
-from the target PostgreSQL image/version rather than an arbitrary host client;
-then run current migrations and the database-role provisioner. Redis starts
-empty because it is coordination state, not the source of truth.
+Use a fresh isolated compose project (`COMPOSE_PROJECT_NAME=print-drill`) and
+fresh volumes, never the live ones. Verify the manifest before extraction,
+restore numeric ownership to `1001:1001`, directories to `0700`, and files to
+`0600`. Restore the snapshot with `docker compose run --rm -T --no-deps migrate
+restore < snapshot.sqlite` (it refuses a file that fails `integrity_check`),
+then run `docker compose run --rm migrate` for any newer migrations. Queue and
+key-value tables come back as they were at the snapshot; stale leases expire on
+their own.
 
 Before starting a restored worker (whose startup retention sweep may
 legitimately delete old data), verify table/migration counts, zero broken
-foreign keys, every model file's size and SHA-256 against `UploadedModel`, every
-expected thumbnail, and every non-null quotation PDF (non-empty with a `%PDF-`
-header). Check restored file counts, bytes, ownership, and modes. Destroy the
-isolated target after recording non-sensitive evidence.
+foreign keys (`PRAGMA foreign_key_check`), every model file's size and SHA-256
+against `UploadedModel`, every expected thumbnail, and every non-null quotation
+PDF (non-empty with a `%PDF-` header). Check restored file counts, bytes,
+ownership, and modes. Destroy the isolated target after recording non-sensitive
+evidence.
+
+The record below predates the move to SQLite (December 2026) and documents the
+PostgreSQL-era procedure.
 
 ### Verification record — 2026-07-13
 
@@ -153,7 +158,7 @@ deletion policy. The sweep does not preserve a long-term reporting copy.
    machine, process, or filament change that can affect toolpaths.
 6. Rebuild and deploy the worker.
 
-Old cache rows remain in PostgreSQL but the versioned key makes them harmless
+Old cache rows remain in the database but the versioned key makes them harmless
 misses. Never leave them active after a toolpath-affecting upgrade.
 The CI HTTP funnel uses a production-refused synthetic slicer to verify the app
 integration only; it does not validate Orca, profiles, or toolpaths and cannot
@@ -185,22 +190,23 @@ tests/build/smoke slicing before deployment.
 
 ## Monitoring
 
-- `/api/health` reports DB/Redis status and is briefly coalesced. Its regular
-  probe also observes `worker:heartbeat`; a continuously missing heartbeat or
-  unreachable Redis for more than one minute sends a static, PII-free Telegram
-  operator alert when Telegram is configured. Repeats are capped to one per 15
-  minutes and report the number suppressed; recovery resets the outage timer.
-- Worker health checks publish `worker:heartbeat` in authenticated Redis. The
-  web service observes it so the backend-only worker and untrusted Orca child
-  receive neither Telegram credentials nor an internet route.
+- `/api/health` reports database and worker-heartbeat status and is briefly
+  coalesced. Its regular probe observes the `worker:heartbeat` key; a heartbeat
+  missing for more than one minute sends a static, PII-free Telegram operator
+  alert when Telegram is configured. Repeats are capped to one per 15 minutes
+  and report the number suppressed; recovery resets the outage timer.
+- The worker refreshes `worker:heartbeat` (a `kv` row with a 30 s expiry) every
+  10 s; its container health check reads the same row. The web service observes
+  it so the network-less worker and untrusted Orca child receive neither
+  Telegram credentials nor an internet route.
 - When Telegram is configured, unexpected checkout exceptions, checkout
   capacity 503s, quotation-PDF failures, the Shiprocket daily cap, and
   ingest queue saturation also send static alerts without customer data.
-  Each alert kind is limited to one send per 15 minutes across web replicas;
-  the next send reports how many similar alerts were suppressed. A
-  process-local fallback keeps the cap during Redis outages.
-- Alert on disk/free-inode usage, PDF/upload growth, Postgres growth, Redis
-  memory, checkout circuit-breaker events, worker restarts/timeouts, migration
+  Each alert kind is limited to one send per 15 minutes; the next send reports
+  how many similar alerts were suppressed. A process-local fallback keeps the
+  cap if the claim cannot be written.
+- Alert on disk/free-inode usage, PDF/upload growth, database file and WAL
+  growth, checkout circuit-breaker events, worker restarts/timeouts, migration
   failures, and backup age.
 - Logs are structured and omit query strings and known customer fields,
   but still restrict access and retention; exceptions/upstream software can
@@ -224,12 +230,8 @@ revocation also rotate `SESSION_SECRET`; this invalidates admin sessions,
 anonymous quote sessions, and shipping estimate tokens. It does not revoke
 30-day quotation capabilities; delete the quotation to revoke one immediately.
 
-To rotate web/worker database passwords, update their runtime URLs and rerun the
-migration service with the still-valid owner URL; it rotates both roles before
-the services restart. Rotate the owner interactively first with `psql`'s
-`\password <owner-role>`, then update `POSTGRES_PASSWORD` and
-`MIGRATION_DATABASE_URL`. Rotate Redis by coordinating the server password and
-both clients; expect queued/rate-limit state disruption if replacing its data.
+The database has no credentials to rotate; access is controlled by the `db`
+volume's ownership and which containers mount it.
 
 ## Common issues
 
@@ -237,10 +239,10 @@ both clients; expect queued/rate-limit state disruption if replacing its data.
 | --- | --- |
 | Upload returns 413 below 300 MiB | An edge proxy does not have an exact `/api/uploads` 301 MiB exception. |
 | Upload returns 408 | The absolute 10-minute body deadline elapsed. |
-| Upload is queued at 0 but not processing | Check `worker:heartbeat`, worker logs, and authenticated Redis; the UI reports when the processor is offline. |
+| Upload is queued at 0 but not processing | Check `worker:heartbeat`, worker logs, and `docker compose ps worker`; the UI reports when the processor is offline. |
 | Upload returns `INGEST_QUEUE_FULL` | The bounded FIFO already has 25 outstanding uploads. Check worker health/latency and disk before raising capacity elsewhere; the bound is intentional. |
 | Admin login always fails after Compose edit | Bcrypt `$` was not doubled to `$$` in root `.env`. |
-| Web/worker wait indefinitely | Inspect the one-shot `migrate` exit/log and role URLs. |
-| Slice stays queued | Check worker health, authenticated Redis, and pipeline/Orca version match. |
-| Redis `NOAUTH` | Server/client password or percent-encoding differs. |
-| Prisma engine missing | Regenerate the client and rebuild the pinned Node 24 image. |
+| Web/worker wait indefinitely | Inspect the one-shot `migrate` exit/log. |
+| Slice stays queued | Check worker health and pipeline/Orca version match. |
+| `SQLITE_BUSY` / `database is locked` in logs | A write transaction held the lock past the 5 s busy timeout. Look for a long-running admin export or backup at that moment; never place the `db` volume on a network filesystem. |
+| Web logs `attempt to write a readonly database` | A database sidecar (`print.sqlite-wal`/`-shm`) is not owned by uid 1001. Stop web and worker, `chown 1001:1001` the files in the `db` volume, start again. |

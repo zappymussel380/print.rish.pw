@@ -1,5 +1,5 @@
 import { cache } from "react";
-import { Prisma, prisma } from "@print/db";
+import { getSettingRow, putSetting } from "@print/db";
 import {
   type SiteProfile,
   type SiteProfileInput,
@@ -20,7 +20,7 @@ export const SITE_PROFILE_KEY = "siteProfile";
 export const getSiteProfile = cache(async (): Promise<SiteProfile> => {
   let profile: SiteProfile;
   try {
-    const row = await prisma.appSetting.findUnique({ where: { key: SITE_PROFILE_KEY } });
+    const row = await getSettingRow(SITE_PROFILE_KEY);
     profile = normalizeSiteProfile(row?.value ?? null);
   } catch {
     // Branding must never take a page down.
@@ -42,18 +42,14 @@ function withEnvFallbacks(profile: SiteProfile): SiteProfile {
 /** The stored profile exactly as saved (no env fallbacks) — what the admin form
  *  edits, so saving never copies an env value into the database. */
 export async function getStoredSiteProfile(): Promise<SiteProfile> {
-  const row = await prisma.appSetting.findUnique({ where: { key: SITE_PROFILE_KEY } });
+  const row = await getSettingRow(SITE_PROFILE_KEY);
   return normalizeSiteProfile(row?.value ?? null);
 }
 
 export async function saveSiteProfile(input: SiteProfileInput): Promise<SiteProfile> {
   const normalized = normalizeSiteProfile(input);
-  const value = normalized as unknown as Prisma.InputJsonObject;
-  await prisma.appSetting.upsert({
-    where: { key: SITE_PROFILE_KEY },
-    create: { key: SITE_PROFILE_KEY, value },
-    update: { value },
-  });
+  const value = normalized;
+  await putSetting(SITE_PROFILE_KEY, value);
   return normalized;
 }
 

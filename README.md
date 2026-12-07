@@ -26,22 +26,21 @@ options, updates and rollback.
 
 | Area | Tech |
 | --- | --- |
-| Web (UI + API) | Next.js 15 App Router, TypeScript, Tailwind v4 |
+| Web (UI + API) | Next.js 16 App Router, TypeScript, Tailwind v4 |
 | 3D preview | three.js (dynamic, client-only) |
-| Slicing worker | OrcaSlicer headless + BullMQ |
-| Data | PostgreSQL + Prisma |
-| Queue / cache / rate limits | Redis |
+| Slicing worker | OrcaSlicer headless, consuming a SQLite-backed job queue |
+| Data, queue, cache, rate limits | SQLite (one file, WAL) via Kysely |
 | PDF | @react-pdf/renderer |
-| Deploy | Docker Compose (proxy · web · worker · postgres · redis) |
+| Deploy | Docker Compose (proxy · web · worker, plus a one-shot migrate) |
 
 ## Repository layout
 
 ```
 print/
 ├── apps/web/        Next.js app (routes, components, lib)
-├── apps/worker/     BullMQ worker: OrcaSlicer runner, thumbnails, retention
+├── apps/worker/     queue worker: OrcaSlicer runner, thumbnails, retention
 ├── packages/
-│   ├── db/          Prisma schema + client singleton
+│   ├── db/          SQLite schema/migrations, Kysely queries, job queue, kv
 │   ├── shared/      catalog, pricing engine, zod schemas, helpers
 │   └── geometry/    STL/3MF/OBJ/AMF parser (bbox, volume, triangle soup)
 ├── docker/          Dockerfiles + nginx proxy config
@@ -52,10 +51,8 @@ print/
 
 ```bash
 pnpm install --frozen-lockfile                            # Node.js >= 24
-docker compose -f docker-compose.dev.yml up -d        # Postgres + Redis
 # create apps/web/.env.local as documented in docs/INSTALL.md
-DATABASE_URL=postgresql://print:print@localhost:5433/print \
-  pnpm --filter @print/db migrate:dev
+DATABASE_PATH=$PWD/.data/print.sqlite pnpm db:migrate  # creates the SQLite file
 pnpm --filter @print/web dev                           # web on :3000
 ```
 

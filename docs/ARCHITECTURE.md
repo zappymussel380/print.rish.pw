@@ -5,37 +5,40 @@
 Two long-running application containers and one short-lived migration task
 share a pnpm workspace:
 
-- **web** (`apps/web`) — Next.js 15. Serves the UI and all API route handlers.
-- **worker** (`apps/worker`) — BullMQ consumers that inspect uploads, run
-  OrcaSlicer, render thumbnails, and perform the daily retention sweep.
-- **migrate** (one-shot target from the web Dockerfile) — applies Prisma
-  migrations and provisions separate least-privilege web/worker database roles.
-  Its psql client and schema-owner credential are absent from the public runner.
+- **web** (`apps/web`) — Next.js 16. Serves the UI and all API route handlers.
+- **worker** (`apps/worker`) — queue consumers that inspect uploads, run
+  OrcaSlicer, render thumbnails, and perform the daily retention sweep. It has
+  no network.
+- **migrate** (one-shot target from the web Dockerfile) — applies the numbered
+  SQLite migrations, then exits; web and worker start only after it succeeds.
 
 They share three workspace packages:
 
-- **`@print/db`** — the Prisma schema and a `PrismaClient` singleton.
+- **`@print/db`** — the SQLite schema and migrations, Kysely query helpers,
+  the job queue (`jobs.ts`) and expiring keys (`kv.ts`).
 - **`@print/shared`** — the pricing engine, the product catalog, zod schemas,
   the settings key, the WhatsApp/order-summary builders, money/format helpers.
 - **`@print/geometry`** — a dependency-light parser for STL/3MF/OBJ/AMF that
   returns a triangle soup, bounding box and volume (no three.js in Node).
 
-Backing services: **PostgreSQL** (Prisma) and authenticated **Redis** (BullMQ
-ingest/slice queues, slice cache coordination, rate limits, worker heartbeat).
+There are no backing services. All state is one SQLite file (WAL) on the `db`
+volume shared by web and worker: business tables, the ingest/slice/profile/
+maintenance job queue, slice-cache coordination, rate limits, locks, and the
+worker heartbeat. See [DATABASE.md](DATABASE.md).
 
 ```
           ┌────────── VPS host nginx (print.rish.pw, TLS) ──────────┐
-          │                    │ Tailscale                          │
-          ▼                    ▼                                     │
-     ┌─────────┐  8080   ┌──────────┐   ┌──────────┐                │
-     │  proxy  │────────▶│   web    │──▶│ postgres │                │
-     │ (nginx) │         │ (Next)   │   └──────────┘                │
-     └─────────┘         │          │──▶┌──────────┐  ◀── worker ───┘
-                         └──────────┘   │  redis   │
-                              ▲         └──────────┘        ▲
-                              │              ▲              │
-                              └── uploads ───┴── ingest/slice jobs ┘
-                                   volume          (BullMQ)
+          │                    │ Tailscale
+          ▼                    ▼
+     ┌─────────┐  8080   ┌──────────┐        ┌────────────────────┐
+     │  proxy  │────────▶│   web    │        │       worker       │
+     │ (nginx) │         │ (Next)   │        │ (no network; Orca  │
+     └─────────┘         └──────────┘        │  under private uid)│
+                           │      │          └────────────────────┘
+                           │      │   db volume    │      │
+                           │      └──▶ print.sqlite ◀─────┘      │
+                           │          (tables, jobs, kv)         │
+                           └──────── uploads / pdfs volumes ◀────┘
 ```
 
 Only the **proxy** publishes a port. The VPS host nginx terminates TLS for
@@ -53,8 +56,8 @@ count of jobs ahead. The session-owned status endpoint reports queued,
 processing, done, or a customer-safe failure without disclosing another
 customer's filename or job data.
 
-The backend-only worker consumes ingest tickets in FIFO order. BullMQ global
-concurrency and local worker concurrency are both one, preserving strict
+The backend-only worker consumes ingest tickets in FIFO order. The queue's global
+concurrency (enforced inside the claim transaction) and local worker concurrency are both one, preserving strict
 one-at-a-time geometry inspection even if a worker replica is accidentally
 added. It re-derives the UUID temp path under `UPLOAD_DIR`, opens it without
 following symlinks, and verifies its queued size and SHA-256 before parsing.
@@ -96,9 +99,9 @@ The quote page requests a slice per model+settings via `POST /api/slices`:
    Version and format prevent stale-profile and cross-format/polyglot reuse;
    colour/quantity remain excluded.
 2. A completed hit is returned immediately; a queued/running hit checks that a
-   live BullMQ job still exists. An explicit re-request conditionally changes a
+   live queue job still exists. An explicit re-request conditionally changes a
    failed result back to queued with a fresh attempt UUID/job ID. A miss creates
-   a `SliceResult` row and enqueues a BullMQ job whose ID is deterministic for
+   a `SliceResult` row and enqueues a queue job whose ID is deterministic for
    that attempt (natural dedup of identical in-flight requests). Worker writes
    conditionally match the live attempt, so stale jobs/failure events cannot
    overwrite a newer or terminal state. The client polls `GET /api/slices/:id`
@@ -115,7 +118,7 @@ The quote page requests a slice per model+settings via `POST /api/slices`:
    mode is refused outside explicit development/test environments and is never
    forwarded by production Compose.
 4. Orca's `--pipe` JSON reports real `total_percent` progress. The worker stores
-   that percentage and stage in PostgreSQL, while the client polls every 1.5 s.
+   that percentage and stage in the database, while the client polls every 1.5 s.
 5. The worker parses `Metadata/slice_info.config` from the exported 3MF for
    bounded/plausible weight/time fields, renders a work-bounded thumbnail, and
    marks the result complete. Progress writes are monotonic, coalesced, and
@@ -130,7 +133,7 @@ authoritatively at checkout — client totals are never trusted.
 `POST /api/quotations` rebuilds every line from DB slice results and reprices.
 In one transaction it atomically claims each model as single-use, allocates an
 `RSP-<year>-<seq>` number, and persists quotation/items/history. It then renders
-a size-bounded PDF under a short Redis lease around the final free-space check
+a size-bounded PDF under a short database-held lease around the final free-space check
 and exclusive write. Per-IP limits and a global daily circuit breaker bound
 permanent-row/PDF/notification amplification.
 
@@ -172,7 +175,7 @@ mark the point where it needs revisiting:
   ingest into a dedicated service/VM (the deferred process-isolation option).
 - **Poll-path load.** Quote-page polling (upload tickets ~1.5 s, slice status
   ~2 s) is served uncached. At roughly 10× today's quote-page concurrency,
-  revisit poll-path caching (short-TTL Redis caching of status payloads or
+  revisit poll-path caching (short-TTL caching of status payloads or
   server-sent events) before scaling the web tier.
 
 See [PRICING.md](PRICING.md), [ORCA-PROFILES.md](ORCA-PROFILES.md) and

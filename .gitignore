@@ -43,3 +43,10 @@ packages/db/generated/
 
 # OS / editor
 .DS_Store
+
+# Local SQLite databases and one-time Postgres exports
+.data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.pg-export*/

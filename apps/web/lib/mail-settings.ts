@@ -1,5 +1,5 @@
 import { cache } from "react";
-import { type Prisma, prisma } from "@print/db";
+import { getSettingRow, putSetting } from "@print/db";
 import { normalizeMailSettings, type MailAdminView, type MailProvider, type MailSettings } from "@print/shared";
 import { env } from "./env";
 import { openSecret } from "./secret-box";
@@ -28,7 +28,7 @@ export interface MailConfig {
 
 /** What admin saved, or null when it never has. */
 export async function getStoredMail(): Promise<MailSettings | null> {
-  const row = await prisma.appSetting.findUnique({ where: { key: MAIL_KEY } });
+  const row = await getSettingRow(MAIL_KEY);
   return normalizeMailSettings(row?.value ?? null);
 }
 
@@ -105,10 +105,6 @@ export function toMailAdminView(config: MailConfig): MailAdminView {
 }
 
 export async function saveMail(settings: MailSettings): Promise<void> {
-  const value = settings as unknown as Prisma.InputJsonObject;
-  await prisma.appSetting.upsert({
-    where: { key: MAIL_KEY },
-    create: { key: MAIL_KEY, value },
-    update: { value },
-  });
+  const value = settings;
+  await putSetting(MAIL_KEY, value);
 }

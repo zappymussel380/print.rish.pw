@@ -246,14 +246,14 @@ export function applyActiveProfiles(base: PrinterProfileSpec, uploads: readonly 
   return spec;
 }
 
-/** BullMQ queue for testing uploaded presets before they go live. */
+/** Job queue for testing uploaded presets before they go live. */
 export const SLICER_PROFILE_QUEUE = "slicer-profile";
 
 export interface SlicerProfileJobData {
   batchId: string;
 }
 
-/** Colon-free (BullMQ uses `:` as its key separator). */
+/** Colon-free, like every job id. */
 export function slicerProfileJobId(batchId: string): string {
   return `profile_${batchId}`;
 }

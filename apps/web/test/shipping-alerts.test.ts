@@ -1,16 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { kv } from "@print/db";
+import { useTestDatabase } from "@print/db/testing";
 
 const mocks = vi.hoisted(() => ({
-  incr: vi.fn(),
-  expire: vi.fn(),
   sendOperatorAlert: vi.fn(),
-}));
-
-vi.mock("@/lib/redis", () => ({
-  redis: {
-    incr: mocks.incr,
-    expire: mocks.expire,
-  },
 }));
 
 vi.mock("@/lib/telegram", () => ({
@@ -19,10 +12,11 @@ vi.mock("@/lib/telegram", () => ({
 
 const { fetchShipping } = await import("@/lib/shipping");
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.clearAllMocks();
-  mocks.incr.mockResolvedValue(401);
-  mocks.expire.mockResolvedValue(1);
+  useTestDatabase();
+  // Today's upstream calls are already at the daily cap.
+  await kv.kvIncrBy(`sr:calls:${new Date().toISOString().slice(0, 10)}`, 400);
 });
 
 describe("Shiprocket operational alerts", () => {
@@ -57,7 +51,8 @@ describe("an estimator that isn't set up", () => {
       { live: false, email: "", password: "", pickupPincode: "781001" },
     );
     expect(result).toEqual({ ok: false, reason: "NOT_CONFIGURED" });
-    expect(mocks.incr).not.toHaveBeenCalled();
+    // Still exactly the seeded count: this request wasn't counted.
+    expect(await kv.kvGet(`sr:calls:${new Date().toISOString().slice(0, 10)}`)).toBe("400");
     expect(fetch).not.toHaveBeenCalled();
     fetch.mockRestore();
   });

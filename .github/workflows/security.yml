@@ -16,8 +16,6 @@ concurrency:
 
 env:
   APP_ORIGIN: https://example.invalid
-  DATABASE_URL: postgresql://print_web:ci-runtime-password-00000000000000000000@localhost:5432/print
-  REDIS_URL: redis://:ci-redis-password-000000000000000000000@localhost:6379
   SESSION_SECRET: ci-session-secret-000000000000000000000000000000000000000000000000
   ADMIN_PASSWORD_HASH: $2b$12$LQv3c1yqBWXv6LoYh5pCjOaFh5SwmP7j8WbWm5CDhP5Rw1G2uQ0eW
 
@@ -45,37 +43,6 @@ jobs:
   verify:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
-    env:
-      DATABASE_URL: postgresql://print_web:ci-web-password-00000000000000000000000000@127.0.0.1:5432/print_integration
-      REDIS_URL: redis://:ci-redis-password-000000000000000000000@127.0.0.1:6379
-    services:
-      postgres:
-        image: postgres:16-alpine@sha256:57c72fd2a128e416c7fcc499958864df5301e940bca0a56f58fddf30ffc07777
-        env:
-          POSTGRES_USER: print_owner
-          POSTGRES_PASSWORD: ci-owner-password-000000000000000000000000
-          POSTGRES_DB: print_integration
-        ports:
-          - "127.0.0.1:5432:5432"
-        options: >-
-          --health-cmd "pg_isready -h 127.0.0.1 -U print_owner -d print_integration"
-          --health-interval 5s
-          --health-timeout 3s
-          --health-retries 10
-          --health-start-period 5s
-      redis:
-        image: redis:7-alpine@sha256:6ab0b6e7381779332f97b8ca76193e45b0756f38d4c0dcda72dbb3c32061ab99
-        env:
-          REDISCLI_AUTH: ci-redis-password-000000000000000000000
-        command: redis-server --requirepass ci-redis-password-000000000000000000000
-        ports:
-          - "127.0.0.1:6379:6379"
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 5s
-          --health-timeout 3s
-          --health-retries 10
-          --health-start-period 5s
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -139,9 +106,6 @@ jobs:
       - name: Install locked dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Verify PostgreSQL client
-        run: psql --version
-
       - name: Install OpenCASCADE DRAW (STEP converter)
         run: |
           sudo apt-get update
@@ -164,21 +128,6 @@ jobs:
             exit 1
           fi
 
-      - name: Generate Prisma client
-        run: pnpm --filter @print/db generate
-
-      - name: Deploy integration database schema
-        env:
-          DATABASE_URL: postgresql://print_owner:ci-owner-password-000000000000000000000000@127.0.0.1:5432/print_integration
-        run: pnpm --filter @print/db migrate:deploy
-
-      - name: Provision integration database roles
-        env:
-          MIGRATION_DATABASE_URL: postgresql://print_owner:ci-owner-password-000000000000000000000000@127.0.0.1:5432/print_integration
-          WEB_DATABASE_URL: postgresql://print_web:ci-web-password-00000000000000000000000000@127.0.0.1:5432/print_integration
-          WORKER_DATABASE_URL: postgresql://print_worker:ci-worker-password-0000000000000000000000@127.0.0.1:5432/print_integration
-        run: node apps/web/scripts/provision-database.mjs
-
       - name: Audit dependencies
         run: pnpm audit --audit-level low
 
@@ -191,18 +140,10 @@ jobs:
       - name: Test
         run: pnpm -r test
 
-      - name: Integration test
-        env:
-          MIGRATION_DATABASE_URL: postgresql://print_owner:ci-owner-password-000000000000000000000000@127.0.0.1:5432/print_integration
-          WORKER_DATABASE_URL: postgresql://print_worker:ci-worker-password-0000000000000000000000@127.0.0.1:5432/print_integration
-        run: pnpm --filter @print/web test:integration
-
       - name: Full HTTP quotation flow
         shell: bash
         env:
           APP_ORIGIN: http://127.0.0.1:3000
-          REDIS_URL: redis://:ci-redis-password-000000000000000000000@127.0.0.1:6379/1
-          WORKER_DATABASE_URL: postgresql://print_worker:ci-worker-password-0000000000000000000000@127.0.0.1:5432/print_integration
           STORAGE_RESERVE_MB: "1"
           MAX_UPLOAD_MB: "10"
           MAX_SESSION_UPLOAD_MB: "20"
@@ -244,6 +185,9 @@ jobs:
           }
           trap cleanup EXIT
 
+          # One disposable database file shared by web and worker, as in production.
+          export DATABASE_PATH="$flow_root/flow-integration.sqlite"
+          pnpm --filter @print/db migrate
           export UPLOAD_DIR="$flow_root/uploads"
           export PDF_DIR="$flow_root/pdfs"
           export SLICE_WORK_DIR="$flow_root/slice-jobs"
@@ -254,7 +198,6 @@ jobs:
             NODE_ENV=test \
             STUB_SLICER=true \
             ORCA_BIN=/definitely-not-installed/orca \
-            DATABASE_URL="$WORKER_DATABASE_URL" \
             pnpm --filter @print/worker start >"$worker_log" 2>&1 &
           worker_pid=$!
 
@@ -267,7 +210,7 @@ jobs:
   # builds a container image or executes one, and twice in one day that let a
   # deploy-breaking change through a fully green pipeline:
   #
-  #   * Next 16 type-checked apps/web/test-integration, which imports
+  #   * Next 16 type-checked a web test directory that imported
   #     ../../worker/src — present in the monorepo, absent from the web image's
   #     build context. `pnpm build` passed; `docker build` failed.
   #   * Every production slice failed for nine hours because OrcaSlicer staged
@@ -295,22 +238,15 @@ jobs:
       #
       # These MUST be set here rather than written to a .env file. Compose
       # resolves ${VAR} from the process environment before it consults .env, and
-      # the workflow-level env block above already defines DATABASE_URL,
-      # APP_ORIGIN, SESSION_SECRET and ADMIN_PASSWORD_HASH for every job — so a
-      # .env is silently outranked, and the stack comes up pointed at
-      # localhost:5432 and https://example.invalid. Job-level env outranks
-      # workflow-level, which is what makes these authoritative.
+      # the workflow-level env block above already defines APP_ORIGIN,
+      # SESSION_SECRET and ADMIN_PASSWORD_HASH for every job — so a .env is
+      # silently outranked, and the stack comes up pointed at
+      # https://example.invalid. Job-level env outranks workflow-level, which is
+      # what makes these authoritative.
       #
       # Values taken from the environment are also used verbatim, so the bcrypt
       # hash keeps its single '$' here. Only .env files need it doubled, which is
       # the rule .env.example documents for deployments.
-      POSTGRES_USER: print
-      POSTGRES_PASSWORD: ci-postgres-password-0000000000000000
-      POSTGRES_DB: print
-      DATABASE_URL: postgresql://print_web:ci-web-password-00000000000000000000000000@postgres:5432/print
-      MIGRATION_DATABASE_URL: postgresql://print:ci-postgres-password-0000000000000000@postgres:5432/print
-      WORKER_DATABASE_URL: postgresql://print_worker:ci-worker-password-0000000000000000000000@postgres:5432/print
-      REDIS_PASSWORD: ci-redis-password-000000000000000000000
       SESSION_SECRET: ci-session-secret-000000000000000000000000000000000000000000000000
       ADMIN_PASSWORD_HASH: $2b$12$LQv3c1yqBWXv6LoYh5pCjOaFh5SwmP7j8WbWm5CDhP5Rw1G2uQ0eW
       # The web image requires an https APP_ORIGIN, while inside the compose
@@ -348,7 +284,7 @@ jobs:
         run: docker compose up -d web worker
 
       - name: Wait for web and worker to report healthy
-        # The worker's healthcheck is its Redis heartbeat, so this also proves
+        # The worker's healthcheck is its database heartbeat, so this also proves
         # the shipped bundle booted and connected rather than merely started.
         run: |
           for _ in $(seq 1 60); do

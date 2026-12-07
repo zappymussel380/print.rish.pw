@@ -2,12 +2,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { strToU8, zipSync } from "fflate";
 import type { NextRequest } from "next/server";
 import { ProfileUploadRejected, parseProfileUpload } from "@/lib/slicer-profile-upload";
+import { db } from "@print/db";
+import { insertProfile, useTestDatabase } from "@print/db/testing";
 
-const db = vi.hoisted(() => ({
-  findMany: vi.fn(),
-  createMany: vi.fn(),
-  updateMany: vi.fn(),
-}));
 const queue = vi.hoisted(() => ({ add: vi.fn() }));
 const apiUtil = vi.hoisted(() => ({
   requireAdminApi: vi.fn(async (): Promise<Response | null> => null),
@@ -16,10 +13,6 @@ const apiUtil = vi.hoisted(() => ({
 }));
 const security = vi.hoisted(() => ({ assertSameOrigin: vi.fn(() => true) }));
 
-vi.mock("@print/db", () => ({
-  prisma: { slicerProfileUpload: { findMany: db.findMany, createMany: db.createMany, updateMany: db.updateMany } },
-  Prisma: {},
-}));
 vi.mock("@/lib/queue", () => ({ getSlicerProfileQueue: () => queue }));
 vi.mock("@/lib/api-util", () => apiUtil);
 vi.mock("@/lib/security", () => security);
@@ -27,6 +20,7 @@ vi.mock("@/lib/security", () => security);
 const { GET, POST, DELETE } = await import("@/app/api/admin/slicer-profiles/route");
 const { getPrinterProfile, getPrinterSpec } = await import("@/lib/printer");
 
+const uploads = () => db().selectFrom("SlicerProfileUpload").selectAll().orderBy("slot").orderBy("createdAt").execute();
 const json = (value: object) => strToU8(JSON.stringify(value));
 const myPla = { name: "My PLA", inherits: "Generic PLA @System", filament_settings_id: ["My PLA"] };
 const req = (query: string) =>
@@ -90,9 +84,7 @@ describe("/api/admin/slicer-profiles", () => {
     vi.stubEnv("ADVANCED_PROFILES", "1");
     apiUtil.requireAdminApi.mockResolvedValue(null);
     security.assertSameOrigin.mockReturnValue(true);
-    db.findMany.mockResolvedValue([]);
-    db.createMany.mockResolvedValue({ count: 1 });
-    db.updateMany.mockResolvedValue({ count: 1 });
+    useTestDatabase();
     queue.add.mockResolvedValue({});
     apiUtil.readBinaryBody.mockResolvedValue({ ok: true, value: Buffer.from(json(myPla)) });
   });
@@ -105,7 +97,7 @@ describe("/api/admin/slicer-profiles", () => {
     security.assertSameOrigin.mockReturnValue(false);
     expect((await POST(req("?slot=filament:PLA"))).status).toBe(403);
     expect((await DELETE(req("?slot=filament:PLA"))).status).toBe(403);
-    expect(db.createMany).not.toHaveBeenCalled();
+    expect(await uploads()).toEqual([]);
   });
 
   it("outside advanced mode, takes presets only for the shop's own materials", async () => {
@@ -118,21 +110,21 @@ describe("/api/admin/slicer-profiles", () => {
     // A bundle (no slot) is a whole printer.
     expect((await POST(req(""))).status).toBe(403);
     expect((await DELETE(req("?slot=filament:PLA"))).status).toBe(403);
-    expect(db.createMany).not.toHaveBeenCalled();
+    expect(await uploads()).toEqual([]);
 
     const res = await POST(req("?slot=filament:OTHER_1&name=abs-cf.json"));
     expect(res.status).toBe(202);
-    expect(db.createMany.mock.calls[0]![0].data).toEqual([expect.objectContaining({ slot: "filament:OTHER_1", status: "PENDING" })]);
+    expect(await uploads()).toEqual([expect.objectContaining({ slot: "filament:OTHER_1", status: "PENDING" })]);
   });
 
   it("stores an upload as one pending batch and queues its test slice", async () => {
     const res = await POST(req("?slot=filament:PLA&name=my-pla.json"));
     expect(res.status).toBe(202);
-    const rows = db.createMany.mock.calls[0]![0].data;
+    const rows = await uploads();
     expect(rows).toEqual([
       expect.objectContaining({ slot: "filament:PLA", presetName: "My PLA", originalName: "my-pla.json", raw: myPla, status: "PENDING" }),
     ]);
-    expect(queue.add).toHaveBeenCalledWith("test", { batchId: rows[0].batchId }, { jobId: `profile_${rows[0].batchId}` });
+    expect(queue.add).toHaveBeenCalledWith("test", { batchId: rows[0]!.batchId }, { jobId: `profile_${rows[0]!.batchId}` });
     const body = await res.json();
     expect(body.slots).toHaveLength(16);
   });
@@ -142,42 +134,33 @@ describe("/api/admin/slicer-profiles", () => {
     expect(res.status).toBe(422);
     expect((await res.json()).error.message).toMatch(/filament preset/);
     expect((await POST(req("?slot=filament:NYLON"))).status).toBe(422);
-    expect(db.createMany).not.toHaveBeenCalled();
+    expect(await uploads()).toEqual([]);
   });
 
   it("marks the batch failed when the test can't be queued", async () => {
-    queue.add.mockRejectedValue(new Error("redis down"));
+    queue.add.mockRejectedValue(new Error("database busy"));
     expect((await POST(req("?slot=filament:PLA"))).status).toBe(503);
-    expect(db.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: "FAILED" }) }));
+    expect(await uploads()).toEqual([expect.objectContaining({ status: "FAILED" })]);
   });
 
   it("reports the density and generic a filament preset was made with, so a reload shows them", async () => {
     vi.stubEnv("ADVANCED_PROFILES", "");
     const at = (s: number) => new Date(Date.UTC(2026, 8, 14, 0, 0, s));
-    const row = (id: string, status: string, s: number) => ({
-      id,
-      batchId: `b-${id}`,
-      slot: "filament:OTHER_1",
-      originalName: "x.json",
-      presetName: "PC (from Generic PC)",
-      status,
-      error: null,
-      testGrams: status === "ACTIVE" ? 3.1 : null,
-      createdAt: at(s),
-      checkedAt: null,
+    const common = { slot: "filament:OTHER_1", originalName: "x.json", presetName: "PC (from Generic PC)" };
+    await insertProfile({
+      ...common,
+      status: "ACTIVE",
+      testGrams: 3.1,
+      createdAt: at(1),
+      raw: { inherits: "Generic PC @System", filament_density: ["1.20"] },
+      flattened: { filament_density: ["1.20"] },
     });
-    const presets: Record<string, { raw: object; flattened: object | null }> = {
-      live: { raw: { inherits: "Generic PC @System", filament_density: ["1.20"] }, flattened: { filament_density: ["1.20"] } },
-      next: { raw: { inherits: "Generic PC @System", filament_density: ["1.40"] }, flattened: null },
-    };
-    const rows = [row("next", "PENDING", 2), row("live", "ACTIVE", 1)];
-    db.findMany.mockImplementation(
-      async ({ select, where }: { select: Record<string, boolean>; where: { id?: { in: string[] }; batchId?: { in: string[] } } }) => {
-        if (select.raw) return where.id!.in.map((id) => ({ id, ...presets[id] }));
-        if (where.batchId) return rows.filter((r) => where.batchId!.in.includes(r.batchId));
-        return rows;
-      },
-    );
+    await insertProfile({
+      ...common,
+      status: "PENDING",
+      createdAt: at(2),
+      raw: { inherits: "Generic PC @System", filament_density: ["1.40"] },
+    });
     const state = await (await GET()).json();
     const slot = state.slots.find((s: { slot: string }) => s.slot === "filament:OTHER_1");
     expect(slot.live).toMatchObject({ densityGcm3: 1.2, startedFrom: "Generic PC @System", testGrams: 3.1 });
@@ -188,34 +171,36 @@ describe("/api/admin/slicer-profiles", () => {
   });
 
   it("puts a slot back on the installed preset", async () => {
+    await insertProfile({ slot: "process:160", status: "ACTIVE", raw: {} });
+    await insertProfile({ slot: "process:200", status: "ACTIVE", raw: {} });
     expect((await DELETE(req("?slot=process:160"))).status).toBe(200);
-    expect(db.updateMany).toHaveBeenCalledWith({
-      where: { slot: "process:160", status: "ACTIVE" },
-      data: { status: "RETIRED", checkedAt: expect.any(Date) },
-    });
+    expect((await uploads()).map((u) => [u.slot, u.status, u.checkedAt instanceof Date])).toEqual([
+      ["process:160", "RETIRED", true],
+      ["process:200", "ACTIVE", false],
+    ]);
     expect((await DELETE(req("?slot=nope"))).status).toBe(422);
   });
 });
 
 describe("getPrinterProfile", () => {
-  beforeEach(() => vi.clearAllMocks());
+  beforeEach(() => {
+    vi.clearAllMocks();
+    useTestDatabase();
+  });
 
   it("is the installed printer, untouched, until one of the shop's own materials has a profile (print.rish.pw)", async () => {
     vi.stubEnv("ADVANCED_PROFILES", "");
-    db.findMany.mockResolvedValueOnce([]);
     expect(await getPrinterProfile()).toEqual(getPrinterSpec());
-    // Only the shop's own materials' slots are even asked for.
-    expect(db.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { status: "ACTIVE", slot: { in: ["filament:OTHER_1", "filament:OTHER_2", "filament:OTHER_3", "filament:OTHER_4"] } } }),
-    );
+    // Only the shop's own materials' slots count: a live stock-material preset
+    // from an earlier advanced-mode setup changes nothing.
+    await insertProfile({ slot: "filament:PLA", status: "ACTIVE", raw: {}, meta: { presetName: "Old PLA", plate: "Cool Plate" } });
+    expect(await getPrinterProfile()).toEqual(getPrinterSpec());
   });
 
   it("outside advanced mode, applies the shop's own materials' profiles and ignores the rest", async () => {
     vi.stubEnv("ADVANCED_PROFILES", "");
-    db.findMany.mockResolvedValueOnce([
-      { id: "c1", slot: "filament:OTHER_1", meta: { presetName: "PC (from Generic PC)", plate: "Textured PEI Plate" } },
-      { id: "x", slot: "machine", meta: { presetName: "Leftover", bedMm: [100, 100, 100] } },
-    ]);
+    await insertProfile({ slot: "filament:OTHER_1", status: "ACTIVE", raw: {}, meta: { presetName: "PC (from Generic PC)", plate: "Textured PEI Plate" } });
+    await insertProfile({ slot: "machine", status: "ACTIVE", raw: {}, meta: { presetName: "Leftover", bedMm: [100, 100, 100] } });
     const spec = await getPrinterProfile();
     expect(spec.id).toMatch(/^bbl-a1-r[0-9a-z]{11}$/);
     expect(spec.filamentPresets?.OTHER_1).toBe("PC (from Generic PC)");
@@ -224,7 +209,7 @@ describe("getPrinterProfile", () => {
 
   it("carries the live uploads' revision in advanced mode", async () => {
     vi.stubEnv("ADVANCED_PROFILES", "1");
-    db.findMany.mockResolvedValue([{ id: "u1", slot: "filament:PLA", meta: { presetName: "My PLA", plate: "Cool Plate" } }]);
+    await insertProfile({ slot: "filament:PLA", status: "ACTIVE", raw: {}, meta: { presetName: "My PLA", plate: "Cool Plate" } });
     const spec = await getPrinterProfile();
     expect(spec.id).toMatch(/^bbl-a1-r[0-9a-z]{11}$/);
     expect(spec.plates.PLA).toBe("Cool Plate");

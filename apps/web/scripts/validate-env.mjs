@@ -50,15 +50,9 @@ if (!bcrypt || Number(bcrypt[1]) < 12) {
   throw new Error("ADMIN_PASSWORD_HASH must be a bcrypt hash with cost 12 or higher");
 }
 
-for (const [name, protocols] of [
-  ["DATABASE_URL", ["postgres:", "postgresql:"]],
-  ["REDIS_URL", ["redis:", "rediss:"]],
-]) {
-  const url = checkedUrl(name, protocols);
-  const password = decodeURIComponent(url.password);
-  if (Buffer.byteLength(password, "utf8") < 32 || placeholder.test(password)) {
-    throw new Error(`${name} must include a non-placeholder password of at least 32 bytes`);
-  }
+const databasePath = process.env.DATABASE_PATH || "/data/db/print.sqlite";
+if (!databasePath.startsWith("/") || databasePath.includes("\0")) {
+  throw new Error("DATABASE_PATH must be an absolute file path");
 }
 
 console.log("[web] Security-critical environment validated");

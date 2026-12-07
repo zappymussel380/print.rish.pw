@@ -3,7 +3,7 @@ import { SignJWT, jwtVerify } from "jose";
 import { shippingBinding } from "@print/shared";
 import { env } from "./env";
 import { logger, safeErrorMessage } from "./logger";
-import { redis } from "./redis";
+import { kv } from "@print/db";
 import { sendOperatorAlert } from "./telegram";
 import { readBoundedJson } from "./upstream-response";
 import type { ShippingConfig } from "./shipping-settings";
@@ -60,7 +60,7 @@ function derive(input: EstimateInput, pickup: string) {
   const { weightKg, declaredValue } = shippingBinding(input.weightGrams, input.declaredValuePaise);
   // Cache by EVERY rate-affecting dimension so a changed quote never reuses a
   // stale rate. The pickup pincode is one of them — rates depend on the origin —
-  // so it's in the key too: changing the pickup pincode (or sharing this Redis
+  // so it's in the key too: changing the pickup pincode (or sharing this database
   // across environments with different pickups) must not serve a rate computed
   // for a different origin. (rate5: key now includes pickup; the version bump
   // makes old rate4 entries miss and refetch. Payload is the ShippingEstimate
@@ -153,11 +153,11 @@ export async function verifyEstimateToken(
   return { amountPaise: claims.amt, days: typeof claims.days === "string" ? claims.days : null, pincode: claims.p };
 }
 
-/** Get a Shiprocket auth token, cached in Redis. `force` skips the cache to
+/** Get a Shiprocket auth token, cached in the database. `force` skips the cache to
  *  recover from an expired/revoked token. */
 async function getToken(email: string, password: string, force = false): Promise<string> {
   if (!force) {
-    const cached = await redis.get(tokenKey(email));
+    const cached = await kv.kvGet(tokenKey(email));
     if (cached) return cached;
   }
   const res = await login(email, password);
@@ -166,7 +166,7 @@ async function getToken(email: string, password: string, force = false): Promise
   if (typeof data.token !== "string" || data.token.length === 0 || data.token.length > 4096) {
     throw new UpstreamError("login returned no valid token");
   }
-  await redis.set(tokenKey(email), data.token, "EX", TOKEN_TTL_SECONDS);
+  await kv.kvSet(tokenKey(email), data.token, { ttlMs: TOKEN_TTL_SECONDS * 1000 });
   return data.token;
 }
 
@@ -189,7 +189,7 @@ export async function checkShiprocketLogin(email: string, password: string): Pro
     const data = (await readBoundedJson(res, 32 * 1024)) as { token?: string };
     if (typeof data.token !== "string" || data.token.length === 0) return "rejected";
     // Good for the estimates that follow.
-    if (data.token.length <= 4096) await redis.set(tokenKey(email), data.token, "EX", TOKEN_TTL_SECONDS);
+    if (data.token.length <= 4096) await kv.kvSet(tokenKey(email), data.token, { ttlMs: TOKEN_TTL_SECONDS * 1000 });
     return "ok";
   } catch (err) {
     logger.warn({ error: safeErrorMessage(err) }, "Shiprocket login check failed");
@@ -215,7 +215,7 @@ function rateUrl(pickup: string, delivery: string, weightKg: number, declaredVal
  *  the per-client upstream rate-limit budget. */
 export async function getCachedShipping(input: EstimateInput, pickup: string): Promise<ShippingEstimate | null> {
   const { cacheKey } = derive(input, pickup);
-  const cached = await redis.get(cacheKey);
+  const cached = await kv.kvGet(cacheKey);
   return cached ? (JSON.parse(cached) as ShippingEstimate) : null;
 }
 
@@ -230,8 +230,7 @@ export async function fetchShipping(input: EstimateInput, config: EstimatorConfi
 
   // Global daily circuit breaker across all clients.
   const dayKey = `sr:calls:${new Date().toISOString().slice(0, 10)}`;
-  const callsToday = await redis.incr(dayKey);
-  if (callsToday === 1) await redis.expire(dayKey, 26 * 60 * 60);
+  const callsToday = await kv.kvIncrBy(dayKey, 1, { ttlMsIfNew: 26 * 60 * 60 * 1000 });
   if (callsToday > DAILY_CALL_CAP) {
     logger.warn({ callsToday }, "Shipping daily call cap reached");
     void sendOperatorAlert(
@@ -283,7 +282,7 @@ export async function fetchShipping(input: EstimateInput, config: EstimatorConfi
           : null,
       weightKg,
     };
-    await redis.set(cacheKey, JSON.stringify(estimate), "EX", RESULT_TTL_SECONDS);
+    await kv.kvSet(cacheKey, JSON.stringify(estimate), { ttlMs: RESULT_TTL_SECONDS * 1000 });
     return { ok: true, estimate };
   } catch (err) {
     logger.error({ error: safeErrorMessage(err) }, "Shipping rate lookup failed");

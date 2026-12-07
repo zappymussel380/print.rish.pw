@@ -62,14 +62,11 @@ services:
       dockerfile: docker/web.Dockerfile
       target: runner
     environment:
-      # Explicit allowlist: never pass the migration-owner/worker credentials,
-      # standalone server-password variables, or unrelated host settings here.
-      # The web role and Redis credentials remain scoped inside their URLs.
+      # Explicit allowlist: never pass unrelated host settings here.
       APP_ORIGIN: ${APP_ORIGIN:?Set APP_ORIGIN}
-      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL}
+      DATABASE_PATH: /data/db/print.sqlite
       UPLOAD_DIR: /data/uploads
       PDF_DIR: /data/pdfs
-      REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD}@redis:6379
       SESSION_SECRET: ${SESSION_SECRET:?Set SESSION_SECRET}
       ADMIN_PASSWORD_HASH: ${ADMIN_PASSWORD_HASH:?Set ADMIN_PASSWORD_HASH}
       WHATSAPP_NUMBER: ${WHATSAPP_NUMBER:-}
@@ -99,9 +96,8 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
-      redis:
-        condition: service_healthy
     volumes:
+      - db:/data/db
       - uploads:/data/uploads
       - pdfs:/data/pdfs
     networks:
@@ -136,8 +132,7 @@ services:
       - ALL
     restart: unless-stopped
 
-  # Runs with the schema-owner credential, then exits. Long-running services
-  # receive separate roles whose table grants are provisioned by this task.
+  # Applies pending SQLite migrations to the shared db volume, then exits.
   migrate:
     build:
       context: .
@@ -145,14 +140,10 @@ services:
       target: migrate
     command: ["migrate"]
     environment:
-      MIGRATION_DATABASE_URL: ${MIGRATION_DATABASE_URL:?Set MIGRATION_DATABASE_URL}
-      WEB_DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL}
-      WORKER_DATABASE_URL: ${WORKER_DATABASE_URL:?Set WORKER_DATABASE_URL}
-    depends_on:
-      postgres:
-        condition: service_healthy
-    networks:
-      - backend
+      DATABASE_PATH: /data/db/print.sqlite
+    volumes:
+      - db:/data/db
+    network_mode: none
     read_only: true
     tmpfs:
       - /tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777
@@ -179,13 +170,11 @@ services:
     # uploads, so its environment carries only what the trusted orchestrator
     # reads (see apps/worker/src/config.ts) - never SESSION_SECRET, the admin
     # hash, or API keys. Telegram alerts remain in the web service, which
-    # observes this worker's Redis heartbeat; do not add an edge network or
+    # observes this worker's database heartbeat; do not add an edge network or
     # provider credentials here. Orca runs under a different uid with a cleared
     # environment and cannot read the orchestrator's /proc environment.
     environment:
-      DATABASE_URL: ${WORKER_DATABASE_URL:?Set WORKER_DATABASE_URL}
-      REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD}@redis:6379
-      REDISCLI_AUTH: ${REDIS_PASSWORD:?Set REDIS_PASSWORD}
+      DATABASE_PATH: /data/db/print.sqlite
       UPLOAD_DIR: /data/uploads
       PDF_DIR: /data/pdfs
       WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-1}
@@ -206,13 +195,13 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
-      redis:
-        condition: service_healthy
     volumes:
+      - db:/data/db
       - uploads:/data/uploads
       - pdfs:/data/pdfs
-    networks:
-      - backend
+    # The worker needs no network at all: the database is a file and Orca is a
+    # local process. The web reaches it only through the jobs table.
+    network_mode: none
     user: "0:0"
     read_only: true
     tmpfs:
@@ -224,7 +213,7 @@ services:
     #     2026-07-15);
     #   - the parse child, up to ~3.4 GB building an xmldom tree for a model at
     #     the MAX_XML_ELEMENTS ceiling (a 1.26M triangle 3MF measures 3.2 GB).
-    # Ingest and slice are separate BullMQ workers in one process, so a parse
+    # Ingest and slice are separate queue consumers in one process, so a parse
     # and a slice do overlap. 8g could not cover that sum once 3MF models this
     # large became parseable. The parse child runs under `choom -n 1000`, so if
     # the sum is still exceeded the kernel reaps it first and the customer gets
@@ -235,8 +224,12 @@ services:
       core: 0
     init: true
     healthcheck:
-      # The worker refreshes worker:heartbeat (TTL 30s) while alive.
-      test: ["CMD-SHELL", "[ \"$(redis-cli -h redis exists worker:heartbeat)\" = \"1\" ]"]
+      # The worker refreshes the worker:heartbeat kv row (TTL 30s) while alive.
+      test:
+        - CMD
+        - node
+        - -e
+        - "const d=new (require('node:sqlite').DatabaseSync)(process.env.DATABASE_PATH,{readOnly:true});d.exec('PRAGMA busy_timeout=3000');const r=d.prepare('SELECT 1 FROM kv WHERE key=? AND (expiresAt IS NULL OR expiresAt>?)').get('worker:heartbeat',Date.now());process.exit(r?0:1)"
       interval: 15s
       timeout: 5s
       retries: 5
@@ -265,86 +258,11 @@ services:
       - SETUID
     restart: unless-stopped
 
-  postgres:
-    image: postgres:16-alpine@sha256:57c72fd2a128e416c7fcc499958864df5301e940bca0a56f58fddf30ffc07777
-    environment:
-      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
-      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB}
-    volumes:
-      - pgdata:/var/lib/postgresql/data
-    networks:
-      - backend
-    read_only: true
-    tmpfs:
-      - /tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777
-      - /var/run/postgresql:rw,nosuid,nodev,noexec,size=16m
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
-      interval: 10s
-      timeout: 3s
-      retries: 10
-    restart: unless-stopped
-    pids_limit: 256
-    mem_limit: 2g
-    memswap_limit: 2g
-    deploy:
-      resources:
-        limits:
-          cpus: "2"
-          memory: 2g
-          pids: 256
-    security_opt:
-      - no-new-privileges:true
-    cap_drop:
-      - ALL
-    cap_add:
-      - CHOWN
-      - DAC_OVERRIDE
-      - FOWNER
-      - SETGID
-      - SETUID
-
-  redis:
-    image: redis:7-alpine@sha256:6ab0b6e7381779332f97b8ca76193e45b0756f38d4c0dcda72dbb3c32061ab99
-    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?Set REDIS_PASSWORD}"]
-    environment:
-      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD}
-    volumes:
-      - redisdata:/data
-    networks:
-      - backend
-    read_only: true
-    tmpfs:
-      - /tmp:rw,nosuid,nodev,noexec,size=32m,mode=1777
-    healthcheck:
-      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$${REDIS_PASSWORD}\" redis-cli ping >/dev/null"]
-      interval: 10s
-      timeout: 3s
-      retries: 10
-    restart: unless-stopped
-    pids_limit: 128
-    mem_limit: 512m
-    memswap_limit: 512m
-    deploy:
-      resources:
-        limits:
-          cpus: "1"
-          memory: 512m
-          pids: 128
-    security_opt:
-      - no-new-privileges:true
-    cap_drop:
-      - ALL
-    cap_add:
-      - CHOWN
-      - DAC_OVERRIDE
-      - SETGID
-      - SETUID
-
 volumes:
-  pgdata:
-  redisdata:
+  # One SQLite file (WAL) shared by web and worker on this host. Never put it
+  # on a network filesystem. The legacy pgdata volume is left in place by
+  # upgrades (see docs/DATABASE.md) until the SQLite cut-over is proven.
+  db:
   uploads:
   pdfs:
 

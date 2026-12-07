@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { prisma } from "@print/db";
+import { db } from "@print/db";
 import { guardMutation, jsonError, readJsonBody } from "@/lib/api-util";
 import {
   quotationAccessMatches,
@@ -35,10 +35,11 @@ export async function POST(
   const { number } = await ctx.params;
 
   const quotation = NUMBER_RE.test(number)
-    ? await prisma.quotation.findUnique({
-        where: { number },
-        select: { accessToken: true, accessTokenExpiresAt: true },
-      })
+    ? ((await db()
+        .selectFrom("Quotation")
+        .select(["accessToken", "accessTokenExpiresAt"])
+        .where("number", "=", number)
+        .executeTakeFirst()) ?? null)
     : null;
   const valid = quotationAccessMatches(
     typeof token === "string" ? token : "",

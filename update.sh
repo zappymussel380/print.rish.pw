@@ -52,13 +52,14 @@ backup_database() {
   local file
   mkdir -p "$BACKUP_DIR"
   chmod 700 "$BACKUP_DIR"
-  file="$BACKUP_DIR/$(date +%Y%m%d-%H%M%S)-$(short).pgdump"
+  file="$BACKUP_DIR/$(date +%Y%m%d-%H%M%S)-$(short).sqlite"
   say "  Backing up the database…"
+  # A consistent SQLite snapshot (VACUUM INTO), streamed out of the migrate image.
   ( umask 077
-    dc exec -T postgres pg_dump -U "${CFG[POSTGRES_USER]}" -d "${CFG[POSTGRES_DB]}" --format=custom > "$file" ) \
+    dc run --rm -T --no-deps migrate backup </dev/null > "$file" ) \
     || { rm -f "$file"; die "The database backup failed, so nothing was updated."; }
   [ -s "$file" ] || { rm -f "$file"; die "The database backup came out empty, so nothing was updated."; }
-  ls -1t "$BACKUP_DIR"/*.pgdump 2>/dev/null | tail -n +$((KEEP_BACKUPS + 1)) | xargs -r rm -f
+  ls -1t "$BACKUP_DIR"/*.sqlite 2>/dev/null | tail -n +$((KEEP_BACKUPS + 1)) | xargs -r rm -f
   ok "Backup: $file"
   BACKUP_FILE=$file
 }
@@ -147,6 +148,14 @@ stage_apply() {
     exit 1
   fi
 
+  # Installs from before SQLite: copy the PostgreSQL data across, once. The old
+  # volume is kept, so on failure the previous version comes back with its data.
+  if ! postgres_cutover; then
+    err "The site will go back to the previous version, with its data as before."
+    rollback
+    exit 1
+  fi
+
   head_line "Restarting"
   # migrate runs first (web and worker depend on it), applying any new
   # database migrations before the new code starts. `up` itself fails when a
@@ -203,7 +212,10 @@ rollback() {
   warn "Database changes made by the newer version were NOT undone."
   if [ -n "$backup" ] && [ -f "$backup" ]; then
     say "  If the site misbehaves, restore the backup taken just before the update:"
-    say "    cd $ROOT_DIR && docker compose exec -T postgres pg_restore -U ${CFG[POSTGRES_USER]} -d ${CFG[POSTGRES_DB]} --clean --if-exists < $backup"
+    case "$backup" in
+      *.pgdump) say "    cd $ROOT_DIR && docker compose exec -T postgres pg_restore -U ${CFG[POSTGRES_USER]} -d ${CFG[POSTGRES_DB]} --clean --if-exists < $backup" ;;
+      *) say "    cd $ROOT_DIR && docker compose stop web worker && docker compose run --rm -T --no-deps migrate restore < $backup && docker compose up -d" ;;
+    esac
   fi
 }
 

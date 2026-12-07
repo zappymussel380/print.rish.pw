@@ -1,10 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { NextRequest } from "next/server";
+import { findQuotation, rawDatabase } from "@print/db";
+import { insertItem, insertModel, insertQuotation, insertSlice, useTestDatabase } from "@print/db/testing";
 
-const db = vi.hoisted(() => ({
-  findUnique: vi.fn(),
-  update: vi.fn(),
-}));
 
 const fs = vi.hoisted(() => ({ writeFile: vi.fn() }));
 
@@ -17,7 +15,7 @@ const storage = vi.hoisted(() => ({
 
 const security = vi.hoisted(() => ({
   assertSameOrigin: vi.fn(() => true),
-  withRedisLock: vi.fn(
+  withLock: vi.fn(
     async (_name: string, action: () => Promise<unknown>): Promise<unknown> => {
       await action();
       return true;
@@ -32,13 +30,6 @@ const renderQuotationPdf = vi.hoisted(() =>
 );
 const readThumbPng = vi.hoisted(() => vi.fn(async () => null));
 
-vi.mock("@print/db", () => ({
-  prisma: {
-    quotation: { findUnique: db.findUnique, update: db.update },
-    // No live presets for the shop's own materials: the printer as installed.
-    slicerProfileUpload: { findMany: vi.fn(async () => []) },
-  },
-}));
 vi.mock("node:fs/promises", () => ({ writeFile: fs.writeFile }));
 vi.mock("@/lib/storage", () => storage);
 vi.mock("@/lib/security", () => security);
@@ -53,64 +44,70 @@ vi.mock("@/lib/thumbs", () => ({ readThumbPng }));
 
 const { POST } = await import("@/app/api/admin/quotations/[id]/regenerate-pdf/route");
 
-class FakeDecimal {
-  constructor(private readonly value: string) {}
-  toString() {
-    return this.value;
-  }
+
+const UPDATED_AT = new Date("2026-07-16T10:00:00Z");
+const MODEL_ID = "11111111-1111-4111-8111-111111111111";
+const HASH = "c".repeat(64);
+
+/** The frozen quotation the PDF is rebuilt from. */
+async function seed(pdfPath: string | null = "/data/pdfs/RSP-2026-0002.pdf") {
+  const quotation = await insertQuotation({
+    id: "quote-id",
+    number: "RSP-2026-0002",
+    createdAt: new Date("2026-07-15T10:00:00Z"),
+    updatedAt: UPDATED_AT,
+    customerName: "Madhusudhan V",
+    customerEmail: "madhu@example.com",
+    customerPhone: "9894526672",
+    customerCity: "Chennai",
+    notes: "Handle with care",
+    setupFeePaise: 5000,
+    shippingPaise: 0,
+    totalPaise: 86229,
+    roundOffPaise: 0,
+    estimatedCompletion: new Date("2026-07-20T10:00:00Z"),
+    pdfPath,
+  });
+  const model = await insertModel({
+    id: MODEL_ID,
+    originalName: "Spacer_Plate.STL",
+    format: "stl",
+    sizeBytes: 2_482_684,
+    fileHash: HASH,
+    thumbPath: `/data/uploads/thumbs/${MODEL_ID}.png`,
+    bboxXMm: 62.4,
+    bboxYMm: 40,
+    bboxZMm: 18.2,
+    volumeCm3: 31.7,
+  });
+  const slice = await insertSlice({
+    status: "DONE",
+    filamentGrams: 19.3,
+    filamentMm: 6470,
+    printSeconds: 3060,
+    slicerVersion: "OrcaSlicer 2.3.0",
+    supportGrams: 1.25,
+  });
+  await insertItem({
+    quotationId: quotation.id,
+    modelId: model.id,
+    sliceResultId: slice.id,
+    material: "PETG",
+    colour: "black",
+    layerHeightUm: 200,
+    infillPct: 15,
+    supports: "AUTO",
+    quantity: 2,
+    unitGrams: 19.3,
+    unitPrintSeconds: 3060,
+    materialPaise: 5790,
+    electricityPaise: 1836,
+    maintenancePaise: 2027,
+    subtotalPaise: 9653,
+  });
 }
 
-const quotation = {
-  id: "quote-id",
-  number: "RSP-2026-0002",
-  createdAt: new Date("2026-07-15T10:00:00Z"),
-  customerName: "Madhusudhan V",
-  customerEmail: "madhu@example.com",
-  customerPhone: "9894526672",
-  customerCity: "Chennai",
-  notes: "Handle with care",
-  setupFeePaise: 5000,
-  shippingPaise: 0,
-  totalPaise: 86229,
-  roundOffPaise: 0,
-  estimatedCompletion: new Date("2026-07-20T10:00:00Z"),
-  pdfPath: "/data/pdfs/RSP-2026-0002.pdf",
-  items: [
-    {
-      material: "PETG",
-      colour: "black",
-      layerHeightUm: 200,
-      infillPct: 15,
-      supports: "AUTO",
-      quantity: 2,
-      unitGrams: new FakeDecimal("19.3"),
-      unitPrintSeconds: 3060,
-      materialPaise: 5790,
-      electricityPaise: 1836,
-      maintenancePaise: 2027,
-      subtotalPaise: 9653,
-      model: {
-        id: "model-1",
-        originalName: "Spacer_Plate.STL",
-        format: "stl",
-        sizeBytes: 2_482_684,
-        fileHash: "hash-1",
-        thumbPath: "/data/uploads/thumbs/model-1.png",
-        bboxXMm: new FakeDecimal("62.4"),
-        bboxYMm: new FakeDecimal("40"),
-        bboxZMm: new FakeDecimal("18.2"),
-        volumeCm3: new FakeDecimal("31.7"),
-      },
-      sliceResult: {
-        filamentGrams: new FakeDecimal("19.3"),
-        filamentMm: new FakeDecimal("6470"),
-        printSeconds: 3060,
-        slicerVersion: "OrcaSlicer 2.3.0",
-        supportGrams: new FakeDecimal("1.25"),
-      },
-    },
-  ],
-};
+const row = async () => (await findQuotation("quote-id"))!;
 
 function request(): NextRequest {
   return new Request("https://print.rish.pw/api/admin/quotations/quote-id/regenerate-pdf", {
@@ -123,8 +120,7 @@ const ctx = { params: Promise.resolve({ id: "quote-id" }) };
 describe("admin PDF regeneration", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    db.findUnique.mockResolvedValue(quotation);
-    db.update.mockResolvedValue({ id: "quote-id" });
+    useTestDatabase();
     requireAdminApi.mockResolvedValue(null);
     security.assertSameOrigin.mockReturnValue(true);
     storage.hasPdfStorageHeadroom.mockResolvedValue(true);
@@ -132,6 +128,7 @@ describe("admin PDF regeneration", () => {
   });
 
   it("rebuilds the PDF from frozen items and persists it under the write lock", async () => {
+    await seed();
     const response = await POST(request(), ctx);
 
     expect(response.status).toBe(200);
@@ -156,6 +153,9 @@ describe("admin PDF regeneration", () => {
         fileName: "Spacer_Plate.STL",
         material: "PETG",
         colour: "black",
+        // Real rows carry the optional names as null (no name was chosen).
+        colourName: null,
+        materialName: null,
         layerHeightUm: 200,
         infillPct: 15,
         supports: "auto",
@@ -177,13 +177,9 @@ describe("admin PDF regeneration", () => {
       slicer: { filamentGrams: 19.3, printSeconds: 3060, slicerVersion: "OrcaSlicer 2.3.0" },
       settings: { supports: "auto", quantity: 2 },
     });
-    expect(readThumbPng).toHaveBeenCalledWith(
-      "model-1",
-      "hash-1",
-      "/data/uploads/thumbs/model-1.png",
-    );
+    expect(readThumbPng).toHaveBeenCalledWith(MODEL_ID, HASH, `/data/uploads/thumbs/${MODEL_ID}.png`);
 
-    expect(security.withRedisLock).toHaveBeenCalledWith(
+    expect(security.withLock).toHaveBeenCalledWith(
       "pdf-write",
       expect.any(Function),
       expect.anything(),
@@ -196,24 +192,22 @@ describe("admin PDF regeneration", () => {
     );
     // The path is already recorded: re-rendering must not touch the row, or
     // the updatedAt bump restarts a finished quotation's retention clock.
-    expect(db.update).not.toHaveBeenCalled();
+    expect((await row()).updatedAt).toEqual(UPDATED_AT);
   });
 
   it("records the path of a quotation whose first render failed", async () => {
-    db.findUnique.mockResolvedValue({ ...quotation, pdfPath: null });
+    await seed(null);
 
     const response = await POST(request(), ctx);
 
     expect(response.status).toBe(200);
-    expect(db.update).toHaveBeenCalledWith({
-      where: { id: "quote-id" },
-      data: { pdfPath: "/data/pdfs/RSP-2026-0002.pdf" },
-    });
+    expect((await row()).pdfPath).toBe("/data/pdfs/RSP-2026-0002.pdf");
   });
 
   it("rolls the file back when the pdfPath update fails", async () => {
-    db.findUnique.mockResolvedValue({ ...quotation, pdfPath: null });
-    db.update.mockRejectedValue(new Error("db down"));
+    await seed(null);
+    rawDatabase().exec(`CREATE TRIGGER "fail_pdf" BEFORE UPDATE OF "pdfPath" ON "Quotation"
+      BEGIN SELECT RAISE(ABORT, 'db down'); END`);
 
     const response = await POST(request(), ctx);
 
@@ -225,8 +219,6 @@ describe("admin PDF regeneration", () => {
   });
 
   it("returns 404 for an unknown quotation", async () => {
-    db.findUnique.mockResolvedValue(null);
-
     const response = await POST(request(), ctx);
 
     expect(response.status).toBe(404);
@@ -241,7 +233,7 @@ describe("admin PDF regeneration", () => {
     const response = await POST(request(), ctx);
 
     expect(response.status).toBe(401);
-    expect(db.findUnique).not.toHaveBeenCalled();
+    expect(renderQuotationPdf).not.toHaveBeenCalled();
   });
 
   it("rejects cross-origin requests", async () => {
@@ -250,15 +242,16 @@ describe("admin PDF regeneration", () => {
     const response = await POST(request(), ctx);
 
     expect(response.status).toBe(403);
-    expect(db.findUnique).not.toHaveBeenCalled();
+    expect(renderQuotationPdf).not.toHaveBeenCalled();
   });
 
   it("returns 503 when the pdf write lock is busy", async () => {
-    security.withRedisLock.mockResolvedValue(null);
+    await seed(null);
+    security.withLock.mockResolvedValueOnce(null);
 
     const response = await POST(request(), ctx);
 
     expect(response.status).toBe(503);
-    expect(db.update).not.toHaveBeenCalled();
+    expect((await row()).pdfPath).toBeNull();
   });
 });

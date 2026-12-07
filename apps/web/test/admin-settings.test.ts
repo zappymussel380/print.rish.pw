@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { NextRequest } from "next/server";
+import { putSetting } from "@print/db";
+import { lastSavedSetting, settingKeys, useTestDatabase } from "@print/db/testing";
 
-const db = vi.hoisted(() => ({ findUnique: vi.fn(), upsert: vi.fn() }));
 const apiUtil = vi.hoisted(() => ({
   requireAdminApi: vi.fn(async (): Promise<Response | null> => null),
   jsonError: (status: number, code: string, message: string) =>
@@ -10,10 +11,6 @@ const apiUtil = vi.hoisted(() => ({
 }));
 const sameOrigin = vi.hoisted(() => ({ ok: true }));
 
-vi.mock("@print/db", () => ({
-  prisma: { appSetting: { findUnique: db.findUnique, upsert: db.upsert } },
-  Prisma: {},
-}));
 vi.mock("@/lib/api-util", () => apiUtil);
 vi.mock("@/lib/security", () => ({ assertSameOrigin: () => sameOrigin.ok }));
 
@@ -23,11 +20,10 @@ const faqRoute = await import("@/app/api/admin/faq/route");
 
 const fakeReq = () => ({}) as unknown as NextRequest;
 const body = (value: unknown) => apiUtil.readJsonBody.mockResolvedValue({ ok: true, value });
-const stored = () => (db.upsert.mock.calls[0]![0] as { create: { key: string; value: Record<string, unknown> } }).create;
+const stored = () => lastSavedSetting<Record<string, unknown>>();
 
 beforeEach(() => {
-  db.upsert.mockReset().mockResolvedValue({});
-  db.findUnique.mockReset().mockResolvedValue(null);
+  useTestDatabase();
   apiUtil.requireAdminApi.mockReset().mockResolvedValue(null);
   apiUtil.readJsonBody.mockReset();
   sameOrigin.ok = true;
@@ -39,14 +35,14 @@ describe("PUT /api/admin/pricing", () => {
     expect((await pricingRoute.PUT(fakeReq())).status).toBe(401);
     sameOrigin.ok = false;
     expect((await pricingRoute.PUT(fakeReq())).status).toBe(403);
-    expect(db.upsert).not.toHaveBeenCalled();
+    expect(await settingKeys()).toEqual([]);
   });
 
   it("stores the complete rate set, with the edit applied", async () => {
     body({ setupFeePaise: 120_00, materials: { ABS: { sellPerGramPaise: 280 } } });
     const res = await pricingRoute.PUT(fakeReq());
     expect(res.status).toBe(200);
-    const saved = stored();
+    const saved = await stored();
     expect(saved.key).toBe("pricing");
     expect(saved.value.setupFeePaise).toBe(120_00);
     const materials = saved.value.materials as Record<string, { sellPerGramPaise: number }>;
@@ -60,7 +56,7 @@ describe("PUT /api/admin/pricing", () => {
     expect(res.status).toBe(422);
     const json = (await res.json()) as { error: { message: string } };
     expect(json.error.message).toContain("materials.PLA.sellPerGramPaise");
-    expect(db.upsert).not.toHaveBeenCalled();
+    expect(await settingKeys()).toEqual([]);
   });
 
   it("GET falls back to the code rates when nothing is stored", async () => {
@@ -80,7 +76,7 @@ describe("PUT /api/admin/site", () => {
     });
     const res = await siteRoute.PUT(fakeReq());
     expect(res.status).toBe(200);
-    const saved = stored();
+    const saved = await stored();
     expect(saved.key).toBe("siteProfile");
     expect(saved.value).toMatchObject({
       brandName: "Acme Prints",
@@ -97,12 +93,12 @@ describe("PUT /api/admin/site", () => {
     expect(((await res.json()) as { error: { message: string } }).error.message).toContain(
       "brandName, contact.email",
     );
-    expect(db.upsert).not.toHaveBeenCalled();
+    expect(await settingKeys()).toEqual([]);
   });
 
   it("GET returns the stored profile without env fallbacks", async () => {
     vi.stubEnv("WHATSAPP_NUMBER", "911111111111");
-    db.findUnique.mockResolvedValue({ value: { brandName: "Acme Prints" } });
+    await putSetting("siteProfile", { brandName: "Acme Prints" });
     const json = (await (await siteRoute.GET()).json()) as { brandName: string; contact: { whatsappNumber: string } };
     expect(json.brandName).toBe("Acme Prints");
     expect(json.contact.whatsappNumber).toBe("");
@@ -115,7 +111,7 @@ describe("PUT /api/admin/faq", () => {
     body({ custom: [{ id: "custom-colours", q: "Custom colours?", a: "Ask for 800 g+ jobs." }], hidden: ["payment"] });
     const res = await faqRoute.PUT(fakeReq());
     expect(res.status).toBe(200);
-    const saved = stored();
+    const saved = await stored();
     expect(saved.key).toBe("faq");
     expect(saved.value).toEqual({
       custom: [{ id: "custom-colours", q: "Custom colours?", a: "Ask for 800 g+ jobs." }],
@@ -126,7 +122,7 @@ describe("PUT /api/admin/faq", () => {
   it("refuses an entry with no answer", async () => {
     body({ custom: [{ id: "custom-x", q: "Question?", a: "  " }], hidden: [] });
     expect((await faqRoute.PUT(fakeReq())).status).toBe(422);
-    expect(db.upsert).not.toHaveBeenCalled();
+    expect(await settingKeys()).toEqual([]);
   });
 
   it("rejects cross-origin saves", async () => {

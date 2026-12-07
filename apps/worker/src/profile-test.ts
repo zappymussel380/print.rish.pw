@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { chmod, mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { prisma, type Prisma } from "@print/db";
+import { db, json, transaction } from "@print/db";
 import {
   LAYER_HEIGHTS_UM,
   bedOf,
@@ -217,23 +217,32 @@ async function runTestSlices(batchId: string, tests: readonly TestSlice[], set: 
 }
 
 export async function markBatchFailed(batchId: string, message: string): Promise<void> {
-  await prisma.slicerProfileUpload.updateMany({
-    where: { batchId, status: { in: ["PENDING", "TESTING"] } },
-    data: { status: "FAILED", error: message.slice(0, 2000), checkedAt: new Date() },
-  });
+  await db()
+    .updateTable("SlicerProfileUpload")
+    .set({ status: "FAILED", error: message.slice(0, 2000), checkedAt: new Date() })
+    .where("batchId", "=", batchId)
+    .where("status", "in", ["PENDING", "TESTING"])
+    .execute();
 }
 
 export async function processProfileBatch(batchId: string, deps: ProfileBatchDeps): Promise<void> {
-  const rows = await prisma.slicerProfileUpload.findMany({
-    where: { batchId, status: { in: ["PENDING", "TESTING"] } },
-    orderBy: { createdAt: "asc" },
-    select: { id: true, slot: true, presetName: true, raw: true },
-  });
+  const rows = await db()
+    .selectFrom("SlicerProfileUpload")
+    .select(["id", "slot", "presetName", "raw"])
+    .where("batchId", "=", batchId)
+    .where("status", "in", ["PENDING", "TESTING"])
+    .orderBy("createdAt", "asc")
+    .execute();
   if (rows.length === 0) return;
-  await prisma.slicerProfileUpload.updateMany({
-    where: { id: { in: rows.map((r) => r.id) } },
-    data: { status: "TESTING" },
-  });
+  await db()
+    .updateTable("SlicerProfileUpload")
+    .set({ status: "TESTING" })
+    .where(
+      "id",
+      "in",
+      rows.map((r) => r.id),
+    )
+    .execute();
 
   try {
     const planned = planBatch(rows, deps.index());
@@ -250,10 +259,12 @@ export async function processProfileBatch(batchId: string, deps: ProfileBatchDep
       );
     }
     const slots = live.map((p) => p.slot);
-    const others = await prisma.slicerProfileUpload.findMany({
-      where: { status: "ACTIVE", slot: { notIn: slots } },
-      select: { id: true, slot: true, meta: true, flattened: true },
-    });
+    const others = await db()
+      .selectFrom("SlicerProfileUpload")
+      .select(["id", "slot", "meta", "flattened"])
+      .where("status", "=", "ACTIVE")
+      .where("slot", "not in", slots)
+      .execute();
     const candidate: SetUpload[] = [
       ...others.flatMap((o) =>
         isProfileSlot(o.slot) && slotInScope(o.slot, deps.advanced) && o.flattened
@@ -274,32 +285,36 @@ export async function processProfileBatch(batchId: string, deps: ProfileBatchDep
     }
 
     const checkedAt = new Date();
-    await prisma.$transaction([
-      prisma.slicerProfileUpload.updateMany({
-        where: { status: "ACTIVE", slot: { in: slots } },
-        data: { status: "RETIRED" },
-      }),
-      ...live.map((p) =>
-        prisma.slicerProfileUpload.update({
-          where: { id: p.id },
-          data: {
+    await transaction(async (tx) => {
+      await tx
+        .updateTable("SlicerProfileUpload")
+        .set({ status: "RETIRED" })
+        .where("status", "=", "ACTIVE")
+        .where("slot", "in", slots)
+        .execute();
+      for (const p of live) {
+        await tx
+          .updateTable("SlicerProfileUpload")
+          .set({
             status: "ACTIVE",
             slot: p.slot,
-            flattened: p.flattened as Prisma.InputJsonValue,
-            meta: p.meta as Prisma.InputJsonValue,
+            flattened: json(p.flattened),
+            meta: json(p.meta),
             testGrams: grams.get(p.id) ?? null,
             error: null,
             checkedAt,
-          },
-        }),
-      ),
-      ...skipped.map((p) =>
-        prisma.slicerProfileUpload.update({
-          where: { id: p.id },
-          data: { status: "SKIPPED", error: p.skipReason ?? null, checkedAt },
-        }),
-      ),
-    ]);
+          })
+          .where("id", "=", p.id)
+          .execute();
+      }
+      for (const p of skipped) {
+        await tx
+          .updateTable("SlicerProfileUpload")
+          .set({ status: "SKIPPED", error: p.skipReason ?? null, checkedAt })
+          .where("id", "=", p.id)
+          .execute();
+      }
+    });
   } catch (error) {
     if (!(error instanceof ProfileBatchError)) throw error;
     await markBatchFailed(batchId, error.message);

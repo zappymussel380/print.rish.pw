@@ -13,10 +13,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const SECRET = "test-secret-please-ignore-0123456789abcdef";
 process.env.SESSION_SECRET = SECRET;
 
-// The token path never touches Redis; stub the lazy client so importing the
-// module doesn't construct an ioredis connection.
-vi.mock("@/lib/redis", () => ({ redis: {} }));
-
 const { issueEstimateToken, verifyEstimateToken } = await import("@/lib/shipping");
 
 // 300 g part → billed 0.5 kg; 50 000 paise declared → ₹500.

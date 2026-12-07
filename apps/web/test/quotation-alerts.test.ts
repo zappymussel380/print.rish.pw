@@ -1,33 +1,27 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { db, findSlice } from "@print/db";
+import { insertModel, insertSlice, useTestDatabase } from "@print/db/testing";
 
 const mocks = vi.hoisted(() => ({
   guardMutation: vi.fn(),
   readJsonBody: vi.fn(),
-  findModel: vi.fn(),
-  findSlice: vi.fn(),
-  transaction: vi.fn(),
-  updateQuotation: vi.fn(),
+  findSliceByKey: vi.fn(),
   reserveRateLimit: vi.fn(),
   releaseRateLimitReservation: vi.fn(),
-  withRedisLock: vi.fn(),
+  withLock: vi.fn(),
   renderQuotationPdf: vi.fn(),
   notifyNewQuotation: vi.fn(),
   sendOperatorAlert: vi.fn(),
-  createQuotation: vi.fn(),
   tax: { enabled: false, rateBp: 1800, hsn: "", gstin: "" },
 }));
 
-vi.mock("@print/db", () => ({
-  Prisma: {},
-  prisma: {
-    uploadedModel: { findFirst: mocks.findModel, findMany: vi.fn(async () => []) },
-    sliceResult: { findUnique: mocks.findSlice, findMany: vi.fn(async () => []) },
-    quotation: { update: mocks.updateQuotation },
-    // No live presets for the shop's own materials: the printer as installed.
-    slicerProfileUpload: { findMany: vi.fn(async () => []) },
-    $transaction: mocks.transaction,
-  },
-}));
+
+// Real database; only the slice lookup is pinned, since its key is derived from
+// the printer profile and pipeline version this test doesn't care about.
+vi.mock("@print/db", async () => {
+  const actual = await vi.importActual<typeof import("@print/db")>("@print/db");
+  return { ...actual, findSliceByKey: mocks.findSliceByKey };
+});
 
 vi.mock("@/lib/api-util", () => ({
   guardMutation: mocks.guardMutation,
@@ -50,7 +44,7 @@ vi.mock("@/lib/security", () => ({
   },
   releaseRateLimitReservation: mocks.releaseRateLimitReservation,
   reserveRateLimit: mocks.reserveRateLimit,
-  withRedisLock: mocks.withRedisLock,
+  withLock: mocks.withLock,
 }));
 
 vi.mock("@/lib/shipping", () => ({
@@ -99,8 +93,19 @@ vi.mock("@/lib/site-config", () => ({
 
 const { POST } = await import("@/app/api/quotations/route");
 
-beforeEach(() => {
+const MODEL_ID = "11111111-1111-4111-8111-111111111111";
+const SLICE_ID = "22222222-2222-4222-8222-222222222222";
+const quotationRow = async () => {
+  const row = await db().selectFrom("Quotation").selectAll().executeTakeFirstOrThrow();
+  return { ...row, pricingSnapshot: row.pricingSnapshot as any };
+};
+
+beforeEach(async () => {
   vi.clearAllMocks();
+  useTestDatabase();
+  await insertModel({ id: MODEL_ID, sessionId: "session-1", originalName: "alert-test.stl", fileHash: "a".repeat(64), format: "stl" });
+  await insertSlice({ id: SLICE_ID, status: "DONE", filamentGrams: 12.5, filamentMm: 4200, printSeconds: 3600, supportGrams: 0 });
+  mocks.findSliceByKey.mockImplementation(() => findSlice(SLICE_ID));
   mocks.guardMutation.mockResolvedValue(null);
   mocks.readJsonBody.mockResolvedValue({
     ok: true,
@@ -127,44 +132,13 @@ beforeEach(() => {
       ],
     },
   });
-  mocks.findModel.mockResolvedValue({
-    id: "11111111-1111-4111-8111-111111111111",
-    sessionId: "session-1",
-    originalName: "alert-test.stl",
-    fileHash: "a".repeat(64),
-    format: "stl",
-    submittedAt: null,
-    defaultConfig: null,
-    lockedConfig: null,
-  });
-  mocks.findSlice.mockResolvedValue({
-    id: "22222222-2222-4222-8222-222222222222",
-    status: "DONE",
-    filamentGrams: 12.5,
-    filamentMm: 4200,
-    printSeconds: 3600,
-    supportGrams: 0,
-  });
-  mocks.transaction.mockImplementation(
-    async (action: (tx: unknown) => Promise<unknown>) =>
-      action({
-        uploadedModel: { updateMany: vi.fn(async () => ({ count: 1 })) },
-        quotation: { create: mocks.createQuotation },
-      }),
-  );
-  mocks.createQuotation.mockResolvedValue({
-    id: "33333333-3333-4333-8333-333333333333",
-    number: "RSP-2026-0001",
-    createdAt: new Date("2026-07-13T00:00:00.000Z"),
-  });
   Object.assign(mocks.tax, { enabled: false, rateBp: 1800, hsn: "", gstin: "" });
   mocks.reserveRateLimit.mockResolvedValue({ allowed: true, retryAfterSeconds: 0 });
   mocks.releaseRateLimitReservation.mockResolvedValue(undefined);
-  mocks.withRedisLock.mockImplementation(
+  mocks.withLock.mockImplementation(
     async (_name: string, action: () => Promise<unknown>) => action(),
   );
   mocks.renderQuotationPdf.mockResolvedValue(Buffer.from("%PDF-1.4\n%%EOF\n"));
-  mocks.updateQuotation.mockResolvedValue(undefined);
   mocks.notifyNewQuotation.mockResolvedValue(undefined);
   mocks.sendOperatorAlert.mockResolvedValue(undefined);
 });
@@ -286,7 +260,7 @@ describe("checkout with GST", () => {
     const response = await submit();
     expect(response.status).toBe(201);
     // 12.5 g × ₹2/g + ₹150 setup = ₹175.00; 18% GST = ₹31.50; ₹206.50 rounds to ₹207.
-    const data = mocks.createQuotation.mock.calls[0]![0].data;
+    const data = await quotationRow();
     expect(data).toMatchObject({ taxPaise: 3150, roundOffPaise: 50, totalPaise: 20700, taxRateBp: 1800, taxHsn: "9988", taxGstin: "18AABCU9603R1ZM" });
     expect(data.pricingSnapshot.roundOffPaise).toBe(50);
     expect(data.pricingSnapshot.tax).toEqual({ rateBp: 1800, hsn: "9988", gstin: "18AABCU9603R1ZM", amountPaise: 3150 });
@@ -302,10 +276,10 @@ describe("checkout with GST", () => {
 
   it("adds nothing when GST is off: totals exactly as before", async () => {
     await submit();
-    const data = mocks.createQuotation.mock.calls[0]![0].data;
+    const data = await quotationRow();
     // ₹175.00 is already a whole rupee: nothing to round.
     expect(data).toMatchObject({ taxPaise: 0, roundOffPaise: 0, totalPaise: 17500 });
-    expect(data).not.toHaveProperty("taxRateBp");
+    expect(data.taxRateBp).toBeNull();
     expect(data.pricingSnapshot.tax).toBeNull();
     await vi.waitFor(() => expect(mocks.renderQuotationPdf).toHaveBeenCalled());
     expect(mocks.renderQuotationPdf.mock.calls[0]![0].tax).toBeNull();

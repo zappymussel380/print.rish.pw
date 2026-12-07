@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
-import { prisma } from "@print/db";
+import { db } from "@print/db";
 import { openPrivateFile, readPrivateFile, removeQuietly, thumbPath } from "@/lib/storage";
 
 export const MAX_THUMB_BYTES = 5 * 1024 * 1024;
@@ -31,18 +31,24 @@ export async function resolveThumb(
     try {
       // File vanished (e.g. an old shared path that got unlinked). Drop the
       // stale pointer and fall through to a fresh copy from a sibling.
-      await prisma.uploadedModel
-        .update({ where: { id: modelId }, data: { thumbPath: null } })
+      await db()
+        .updateTable("UploadedModel")
+        .set({ thumbPath: null })
+        .where("id", "=", modelId)
+        .execute()
         .catch(() => {});
     } catch {
       // The missing/stale path is handled by the sibling lookup below.
     }
   }
 
-  const sibling = await prisma.uploadedModel.findFirst({
-    where: { fileHash, thumbPath: { not: null }, id: { not: modelId } },
-    select: { id: true, thumbPath: true },
-  });
+  const sibling = await db()
+    .selectFrom("UploadedModel")
+    .select(["id", "thumbPath"])
+    .where("fileHash", "=", fileHash)
+    .where("thumbPath", "is not", null)
+    .where("id", "!=", modelId)
+    .executeTakeFirst();
   if (!sibling?.thumbPath) return null;
 
   const siblingPath = thumbPath(sibling.id);
@@ -57,7 +63,13 @@ export async function resolveThumb(
       }
     }
     try {
-      await prisma.uploadedModel.update({ where: { id: modelId }, data: { thumbPath: owned } });
+      const updated = await db()
+        .updateTable("UploadedModel")
+        .set({ thumbPath: owned })
+        .where("id", "=", modelId)
+        .executeTakeFirst();
+      // The model was deleted meanwhile: don't leave an orphaned thumbnail.
+      if (Number(updated.numUpdatedRows) !== 1) throw new Error("Model no longer exists");
     } catch (err) {
       await removeQuietly(owned).catch(() => {});
       throw err;

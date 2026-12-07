@@ -2,7 +2,7 @@ import type { NextRequest } from "next/server";
 import { isIP } from "node:net";
 import { UPLOAD_STORAGE_RESERVATION_KEY } from "@print/shared";
 import { env } from "./env";
-import { redis } from "./redis";
+import { kv, transaction } from "@print/db";
 
 /**
  * CSRF guard for mutating route handlers.
@@ -52,7 +52,7 @@ function originMatches(origin: string, request: NextRequest): boolean {
  * Client IP for rate limiting. The compose proxy always overwrites X-Real-IP;
  * X-Forwarded-For is deliberately ignored because it is a multi-hop audit
  * field, not an authenticated identity. Validation/canonicalization keeps
- * malformed and equivalent textual addresses from creating arbitrary Redis
+ * malformed and equivalent textual addresses from creating arbitrary rate-limit
  * keys. It is hygiene only: proxy trust and firewall configuration establish
  * provenance.
  */
@@ -84,10 +84,10 @@ export interface RateLimitReservation extends RateLimitResult {
   member?: string;
 }
 
-/** Serialize a short critical section across web replicas. Returns null when
- * the lock stays busy past waitMs. The token-checked Lua release cannot delete
- * a newer owner's lease after this one expires. */
-export async function withRedisLock<T>(
+/** Serialize a short critical section across processes. Returns null when
+ * the lock stays busy past waitMs. Release is token-checked, so it cannot
+ * delete a newer owner's lease after this one expired. */
+export async function withLock<T>(
   name: string,
   action: () => Promise<T>,
   options: { leaseMs?: number; waitMs?: number } = {},
@@ -98,7 +98,7 @@ export async function withRedisLock<T>(
   const token = crypto.randomUUID();
   const deadline = Date.now() + waitMs;
 
-  while ((await redis.set(key, token, "PX", leaseMs, "NX")) !== "OK") {
+  while (!(await kv.kvSet(key, token, { ttlMs: leaseMs, nx: true }))) {
     if (Date.now() >= deadline) return null;
     await new Promise((resolve) => setTimeout(resolve, 75 + Math.floor(Math.random() * 75)));
   }
@@ -106,14 +106,7 @@ export async function withRedisLock<T>(
   try {
     return await action();
   } finally {
-    await redis
-      .eval(
-        "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
-        1,
-        key,
-        token,
-      )
-      .catch(() => {});
+    await kv.kvDelIfEquals(key, token).catch(() => {});
   }
 }
 
@@ -132,60 +125,47 @@ export async function rateLimitBytes(
   const windowMs = windowSeconds * 1000;
   const slot = Math.floor(now / windowMs);
   const key = `rlb:${bucket}:${slot}:${subject}`;
-  const results = await redis.multi().incrby(key, costBytes).expire(key, windowSeconds + 5).exec();
-  if (!results) throw new Error("Byte rate limit transaction failed");
-  const total = Number(results[0]?.[1] ?? maxBytes + 1);
+  const total = await kv.kvIncrBy(key, costBytes, { ttlMs: (windowSeconds + 5) * 1000 });
   return {
     allowed: total <= maxBytes,
     retryAfterSeconds: total <= maxBytes ? 0 : Math.max(1, Math.ceil((slot + 1) * windowMs / 1000 - now / 1000)),
   };
 }
 
-/** Reserve shared upload capacity across web replicas before accepting a large
- * body. ZSET members encode their byte cost and expire automatically, so a
- * crashed request cannot leak a permanent counter. */
+/** Reserve shared upload capacity before accepting a large body. Members encode
+ * their byte cost and expire on their own, so a crashed request cannot leak a
+ * permanent reservation. */
 export async function reserveStorageBytes(
   costBytes: number,
   capacityBytes: number,
   ttlSeconds = 15 * 60,
 ): Promise<string | null> {
   if (costBytes <= 0 || capacityBytes < costBytes) return null;
-  const now = Date.now();
-  const member = `${Math.ceil(costBytes)}:${crypto.randomUUID()}`;
-  const result = await redis.eval(
-    `
-      redis.call('ZREMRANGEBYSCORE', KEYS[1], 0, ARGV[1])
-      local entries = redis.call('ZRANGE', KEYS[1], 0, -1)
-      local total = 0
-      for _, entry in ipairs(entries) do
-        local separator = string.find(entry, ':', 1, true)
-        if separator then total = total + (tonumber(string.sub(entry, 1, separator - 1)) or 0) end
-      end
-      if total + tonumber(ARGV[2]) > tonumber(ARGV[3]) then return nil end
-      redis.call('ZADD', KEYS[1], ARGV[4], ARGV[5])
-      redis.call('EXPIRE', KEYS[1], ARGV[6])
-      return ARGV[5]
-    `,
-    1,
-    UPLOAD_STORAGE_RESERVATION_KEY,
-    now,
-    Math.ceil(costBytes),
-    Math.floor(capacityBytes),
-    now + ttlSeconds * 1000,
-    member,
-    ttlSeconds + 60,
-  );
-  return typeof result === "string" ? result : null;
+  const cost = Math.ceil(costBytes);
+  const member = `${cost}:${crypto.randomUUID()}`;
+  return transaction(async () => {
+    const now = Date.now();
+    await kv.zRemUpTo(UPLOAD_STORAGE_RESERVATION_KEY, now);
+    let total = 0;
+    for (const entry of await kv.zMembers(UPLOAD_STORAGE_RESERVATION_KEY, now)) {
+      const separator = entry.member.indexOf(":");
+      if (separator > 0) total += Number(entry.member.slice(0, separator)) || 0;
+    }
+    if (total + cost > Math.floor(capacityBytes)) return null;
+    // Score = expiry instant, so pruning "score <= now" drops expired holds.
+    await kv.zAdd(UPLOAD_STORAGE_RESERVATION_KEY, member, now + ttlSeconds * 1000, (ttlSeconds + 60) * 1000);
+    return member;
+  });
 }
 
 export async function releaseStorageReservation(member: string): Promise<void> {
-  await redis.zrem(UPLOAD_STORAGE_RESERVATION_KEY, member);
+  await kv.zRem(UPLOAD_STORAGE_RESERVATION_KEY, member);
 }
 
 /**
- * Sliding-window rate limiter on Redis sorted sets: one set per (bucket, ip),
- * members are request timestamps; requests older than the window are pruned
- * on each call.
+ * Sliding-window rate limiter: one scored set per (bucket, subject), members
+ * are admitted request timestamps; entries older than the window are pruned on
+ * each call. Rejected attempts are not recorded, so a flood cannot grow the set.
  */
 export async function reserveRateLimit(
   bucket: string,
@@ -194,54 +174,33 @@ export async function reserveRateLimit(
   windowSeconds: number,
 ): Promise<RateLimitReservation> {
   const key = `rl:${bucket}:${ip}`;
-  const now = Date.now();
-  const windowStart = now - windowSeconds * 1000;
-  const member = `${now}:${crypto.randomUUID()}`;
-  // Prune, check and (only when admitted) add atomically. The previous MULTI
-  // inserted rejected attempts too, so a flood from one subject grew its sorted
-  // set without bound for the entire window and turned the limiter into a Redis
-  // memory/CPU amplification target.
-  const result = (await redis.eval(
-    `
-      redis.call('ZREMRANGEBYSCORE', KEYS[1], 0, ARGV[1])
-      local count = redis.call('ZCARD', KEYS[1])
-      if count >= tonumber(ARGV[4]) then
-        local oldest = redis.call('ZRANGE', KEYS[1], 0, 0, 'WITHSCORES')
-        redis.call('EXPIRE', KEYS[1], ARGV[5])
-        return {0, oldest[2] or ARGV[2], ''}
-      end
-      redis.call('ZADD', KEYS[1], ARGV[2], ARGV[3])
-      redis.call('EXPIRE', KEYS[1], ARGV[5])
-      return {1, ARGV[2], ARGV[3]}
-    `,
-    1,
-    key,
-    windowStart,
-    now,
-    member,
-    maxRequests,
-    windowSeconds,
-  )) as [number | string, number | string, string];
-
-  if (Number(result[0]) !== 1) {
-    const oldestTs = Number(result[1]) || now;
-    return {
-      allowed: false,
-      retryAfterSeconds: Math.max(1, Math.ceil((oldestTs + windowSeconds * 1000 - now) / 1000)),
-    };
-  }
-  return { allowed: true, retryAfterSeconds: 0, member: String(result[2] || member) };
+  return transaction(async () => {
+    const now = Date.now();
+    const windowStart = now - windowSeconds * 1000;
+    await kv.zRemUpTo(key, windowStart, now);
+    const members = await kv.zMembers(key, now);
+    if (members.length >= maxRequests) {
+      const oldestTs = members[0]?.score ?? now;
+      return {
+        allowed: false,
+        retryAfterSeconds: Math.max(1, Math.ceil((oldestTs + windowSeconds * 1000 - now) / 1000)),
+      };
+    }
+    const member = `${now}:${crypto.randomUUID()}`;
+    await kv.zAdd(key, member, now, windowSeconds * 1000);
+    return { allowed: true, retryAfterSeconds: 0, member };
+  });
 }
 
 /** Refund a reserved admission when the protected operation fails before it
- * creates durable state. Callers never receive arbitrary Redis keys; the
+ * creates durable state. Callers never receive arbitrary keys; the
  * bucket/subject pair is reconstructed here. */
 export async function releaseRateLimitReservation(
   bucket: string,
   subject: string,
   member: string,
 ): Promise<void> {
-  await redis.zrem(`rl:${bucket}:${subject}`, member);
+  await kv.zRem(`rl:${bucket}:${subject}`, member);
 }
 
 export async function rateLimit(
@@ -270,7 +229,7 @@ export const RATE_LIMITS = {
   slicePoll: { max: 3000, windowSeconds: 600 },
   // One quote can legitimately poll all twenty upload tickets every ~1.5 s.
   // Keep this generous, but key it by IP + session (not attacker-chosen ticket)
-  // so rotating random UUIDs cannot create an unbounded Redis-key bypass.
+  // so rotating random UUIDs cannot create an unbounded rate-limit-key bypass.
   uploadPoll: { max: 10_000, windowSeconds: 600 },
   checkout: { max: 5, windowSeconds: 600 },
   // Cross-IP circuit breaker for permanent PII rows, PDFs, and external

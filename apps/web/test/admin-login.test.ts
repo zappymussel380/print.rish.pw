@@ -4,7 +4,7 @@ const mocks = vi.hoisted(() => ({
   guardMutation: vi.fn(),
   reserveRateLimit: vi.fn(),
   releaseRateLimitReservation: vi.fn(),
-  withRedisLock: vi.fn(),
+  withLock: vi.fn(),
   compare: vi.fn(),
   createAdminSession: vi.fn(),
 }));
@@ -24,7 +24,7 @@ vi.mock("@/lib/security", () => ({
   },
   reserveRateLimit: mocks.reserveRateLimit,
   releaseRateLimitReservation: mocks.releaseRateLimitReservation,
-  withRedisLock: mocks.withRedisLock,
+  withLock: mocks.withLock,
 }));
 vi.mock("@/lib/session", () => ({ createAdminSession: mocks.createAdminSession }));
 
@@ -58,7 +58,7 @@ beforeEach(() => {
   });
   mocks.releaseRateLimitReservation.mockResolvedValue(undefined);
   mocks.compare.mockResolvedValue(false);
-  mocks.withRedisLock.mockImplementation(async (_name, action: () => Promise<boolean>) =>
+  mocks.withLock.mockImplementation(async (_name, action: () => Promise<boolean>) =>
     action(),
   );
 });
@@ -78,7 +78,7 @@ describe("POST /api/admin/login", () => {
 
     expect(response.status).toBe(429);
     expect(response.headers.get("retry-after")).toBe("123");
-    expect(mocks.withRedisLock).not.toHaveBeenCalled();
+    expect(mocks.withLock).not.toHaveBeenCalled();
   });
 
   it("refunds successful password checks", async () => {
@@ -96,7 +96,7 @@ describe("POST /api/admin/login", () => {
   });
 
   it("refunds an attempt when the bcrypt lock is busy", async () => {
-    mocks.withRedisLock.mockResolvedValue(null);
+    mocks.withLock.mockResolvedValue(null);
 
     const response = await POST(loginRequest());
 

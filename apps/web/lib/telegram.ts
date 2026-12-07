@@ -1,7 +1,7 @@
 import { colourName, formatDuration, formatGrams, materialName } from "@print/shared";
 import { env } from "@/lib/env";
 import { logger } from "@/lib/logger";
-import { redis } from "@/lib/redis";
+import { kv } from "@print/db";
 
 const TELEGRAM_API_BASE = "https://api.telegram.org";
 const MAX_MESSAGE_CHARS = 3900;
@@ -118,7 +118,7 @@ async function recordSuppressedAlert(
   state: LocalAlertState,
 ): Promise<void> {
   try {
-    await redis.incr(alertSuppressedKey(kind));
+    await kv.kvIncrBy(alertSuppressedKey(kind), 1);
   } catch {
     state.suppressed += 1;
   }
@@ -138,22 +138,16 @@ async function claimOperatorAlert(kind: OperatorAlertKind): Promise<number | nul
     return null;
   }
 
-  // Claim the process-local window before the first await. If Redis is down,
+  // Claim the process-local window before the first await. If the database is busy or down,
   // concurrent callers must not all fall through and send the same alert.
   state.blockedUntil = now + OPERATOR_ALERT_INTERVAL_MS;
 
   let claimed: boolean;
   try {
     claimed =
-      (await redis.set(
-        alertRateKey(kind),
-        "1",
-        "EX",
-        OPERATOR_ALERT_INTERVAL_SECONDS,
-        "NX",
-      )) === "OK";
+      await kv.kvSet(alertRateKey(kind), "1", { ttlMs: OPERATOR_ALERT_INTERVAL_SECONDS * 1000, nx: true });
   } catch {
-    // Redis outages must not silence the alert which reports that outage. This
+    // Store outages must not silence the alert which reports that outage. This
     // process-local gate still caps a storm, while healthy replicas coordinate
     // through the shared key above.
     const suppressed = state.suppressed;
@@ -162,17 +156,17 @@ async function claimOperatorAlert(kind: OperatorAlertKind): Promise<number | nul
   }
 
   if (!claimed) {
-    // Mirror the shared decision locally. Besides reducing Redis traffic, this
-    // keeps the cap in force if Redis becomes unavailable during this window.
+    // Mirror the shared decision locally. Besides reducing database writes, this
+    // keeps the cap in force if the store becomes unavailable during this window.
     await recordSuppressedAlert(kind, state);
     return null;
   }
 
   let sharedSuppressed = 0;
   try {
-    sharedSuppressed = parseSuppressedCount(await redis.getdel(alertSuppressedKey(kind)));
+    sharedSuppressed = parseSuppressedCount(await kv.kvGetDel(alertSuppressedKey(kind)));
   } catch {
-    // Keep the shared counter for a later alert if Redis only failed briefly.
+    // Keep the shared counter for a later alert if the store only failed briefly.
   }
   const suppressed = sharedSuppressed + state.suppressed;
   state.suppressed = 0;
@@ -288,7 +282,7 @@ export async function notifyNewQuotation(input: NewQuotationTelegramInput): Prom
   }
 }
 
-/** Send a bounded, per-kind operational alert. Telegram and Redis failures are
+/** Send a bounded, per-kind operational alert. Telegram and store failures are
  * intentionally contained so alerting can never turn a customer-facing error
  * into a second failure. */
 export async function sendOperatorAlert(

@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { type Prisma, prisma } from "@print/db";
+import { listQuotationsWithItems, type QuotationWithItems as QuotationWithItemsRow } from "@print/db";
 import {
   estimateOrderProfitPaise,
   materialFamily,
@@ -20,11 +20,7 @@ export const dynamic = "force-dynamic";
 export default async function AdminPage() {
   await requireAdminPage();
 
-  const quotations = await prisma.quotation.findMany({
-    orderBy: { createdAt: "desc" },
-    take: 1000,
-    include: { items: true },
-  });
+  const quotations = await listQuotationsWithItems({ limit: 1000 });
 
   const pricing = await getPricing();
   const costBasis = pricing.costBasis;
@@ -55,7 +51,7 @@ export default async function AdminPage() {
   return <AdminDashboard quotations={rows} stats={stats} />;
 }
 
-type QuotationWithItems = Prisma.QuotationGetPayload<{ include: { items: true } }>;
+type QuotationWithItems = QuotationWithItemsRow;
 
 /** Quantity-multiplied physical quantities per line, for the cost estimate. The
  *  colour picks the filament line (matte, glow, CF …) and so the spool cost. */

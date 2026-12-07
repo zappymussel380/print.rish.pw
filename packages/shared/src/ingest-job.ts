@@ -12,7 +12,7 @@ import {
 import { type ModelFormat } from "./filename";
 import { UUID_PATTERN, UUID_RE } from "./uuid";
 
-/** BullMQ queue name shared by the web producer and worker consumer. */
+/** Job queue name shared by the web producer and worker consumer. */
 export const INGEST_QUEUE = "ingest";
 
 /** Admission is intentionally small: every waiting job owns a customer file
@@ -21,6 +21,8 @@ export const INGEST_MAX_WAITING = 25;
 export const INGEST_JOB_RETENTION_SECONDS = 60 * 60;
 export const INGEST_ADMISSION_TTL_SECONDS = 2 * 60 * 60;
 export const INGEST_ADMISSION_KEY = "queue:ingest:admission";
+/** Key the worker refreshes every 10 s (30 s expiry) while it is alive. */
+export const WORKER_HEARTBEAT_KEY = "worker:heartbeat";
 export const UPLOAD_STORAGE_RESERVATION_KEY = "storage:upload-reservations";
 
 const uuidSchema = z.string().regex(UUID_RE);
@@ -44,7 +46,7 @@ export const ingestJobDataSchema = z
     sha256: z.string().regex(/^[0-9a-f]{64}$/),
     reservationMember: z.string().regex(new RegExp(`^\\d{1,15}:${UUID_PATTERN}$`, "i")),
     /** Set by the worker only for customer-safe, expected failures. Raw
-     * BullMQ failure reasons are never returned by the status endpoint. */
+     * Raw queue failure reasons are never returned by the status endpoint. */
     publicFailure: publicFailureSchema.optional(),
   })
   .strict();

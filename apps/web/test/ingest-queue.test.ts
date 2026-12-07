@@ -1,98 +1,73 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
+import { Queue, kv } from "@print/db";
+import { useTestDatabase } from "@print/db/testing";
 import {
   INGEST_ADMISSION_KEY,
   INGEST_ADMISSION_TTL_SECONDS,
   INGEST_MAX_WAITING,
+  INGEST_QUEUE,
+  type IngestJobData,
+  type IngestJobResult,
 } from "@print/shared";
 
-const mocks = vi.hoisted(() => ({ eval: vi.fn(), zrem: vi.fn(), getRanges: vi.fn() }));
+const { getIngestCountAhead, releaseIngestAdmission, reserveIngestAdmission } = await import("@/lib/ingest-queue");
 
-vi.mock("@/lib/redis", () => ({
-  redis: { eval: mocks.eval, zrem: mocks.zrem },
-}));
-
-const { getIngestCountAhead, releaseIngestAdmission, reserveIngestAdmission } =
-  await import("@/lib/ingest-queue");
+let queue: Queue<IngestJobData, IngestJobResult>;
+const ticket = (n: number) => `${String(n).padStart(8, "0")}-1111-4111-8111-111111111111`;
+const job = (id: string) => queue.add("ingest", { tmpName: id } as unknown as IngestJobData, { jobId: id });
 
 beforeEach(() => {
-  vi.clearAllMocks();
-  vi.spyOn(Date, "now").mockReturnValue(1_700_000_000_000);
-  mocks.eval.mockResolvedValue(4);
-  mocks.zrem.mockResolvedValue(1);
+  useTestDatabase();
+  queue = new Queue<IngestJobData, IngestJobResult>(INGEST_QUEUE);
 });
 
 describe("ingest admission", () => {
-  const queue = {
-    toKey: (name: string) => `bull:ingest:${name}`,
-  };
+  it("counts queued work and earlier markers, with a bounded two-hour reservation", async () => {
+    await job("queued-1");
+    await job("queued-2");
+    await expect(reserveIngestAdmission(queue, ticket(1))).resolves.toEqual({ position: 2 });
+    await expect(reserveIngestAdmission(queue, ticket(2))).resolves.toEqual({ position: 3 });
 
-  it("uses one atomic bounded two-hour reservation", async () => {
-    const ticket = "11111111-1111-4111-8111-111111111111";
-
-    await expect(reserveIngestAdmission(queue as never, ticket)).resolves.toEqual({ position: 4 });
-
-    expect(mocks.eval).toHaveBeenCalledOnce();
-    const args = mocks.eval.mock.calls[0]!;
-    expect(args.slice(1)).toEqual([
-      4,
-      INGEST_ADMISSION_KEY,
-      "bull:ingest:wait",
-      "bull:ingest:paused",
-      "bull:ingest:active",
-      1_700_000_000_000,
-      ticket,
-      INGEST_MAX_WAITING,
-      1_700_000_000_000 + INGEST_ADMISSION_TTL_SECONDS * 1000,
-      INGEST_ADMISSION_TTL_SECONDS + 60,
-    ]);
-    expect(String(args[0])).toContain("ZREMRANGEBYSCORE");
-    expect(String(args[0])).toContain("ZCARD");
-    expect(String(args[0]).match(/LLEN/g)).toHaveLength(3);
-    expect(String(args[0])).toContain("ZADD");
+    const [marker] = await kv.zMembers(INGEST_ADMISSION_KEY);
+    const ttl = marker!.score - Date.now();
+    expect(ttl).toBeGreaterThan(INGEST_ADMISSION_TTL_SECONDS * 1000 - 5_000);
+    expect(ttl).toBeLessThanOrEqual(INGEST_ADMISSION_TTL_SECONDS * 1000);
   });
 
-  it("returns null at the hard bound and rejects invalid Redis results", async () => {
-    mocks.eval.mockResolvedValueOnce(-1);
-    await expect(
-      reserveIngestAdmission(queue as never, "11111111-1111-4111-8111-111111111111"),
-    ).resolves.toBeNull();
+  it("returns null at the hard bound, and refuses a ticket admitted twice", async () => {
+    for (let i = 0; i < INGEST_MAX_WAITING; i++) await reserveIngestAdmission(queue, ticket(i));
+    await expect(reserveIngestAdmission(queue, ticket(999))).resolves.toBeNull();
 
-    mocks.eval.mockResolvedValueOnce(-2);
-    await expect(
-      reserveIngestAdmission(queue as never, "22222222-2222-4222-8222-222222222222"),
-    ).rejects.toThrow("invalid result");
+    useTestDatabase();
+    await reserveIngestAdmission(queue, ticket(1));
+    await expect(reserveIngestAdmission(queue, ticket(1))).rejects.toThrow("invalid result");
+  });
+
+  it("frees expired markers for new uploads", async () => {
+    await kv.zAdd(INGEST_ADMISSION_KEY, ticket(1), Date.now() - 1);
+    await expect(reserveIngestAdmission(queue, ticket(2))).resolves.toEqual({ position: 0 });
+    expect(await kv.zHas(INGEST_ADMISSION_KEY, ticket(1))).toBe(false);
   });
 
   it("releases only the ticket member", async () => {
-    const ticket = "11111111-1111-4111-8111-111111111111";
-    await releaseIngestAdmission(ticket);
-    expect(mocks.zrem).toHaveBeenCalledWith(INGEST_ADMISSION_KEY, ticket);
+    await reserveIngestAdmission(queue, ticket(1));
+    await reserveIngestAdmission(queue, ticket(2));
+    await releaseIngestAdmission(ticket(1));
+    expect((await kv.zMembers(INGEST_ADMISSION_KEY)).map((m) => m.member)).toEqual([ticket(2)]);
   });
 });
 
 describe("ingest FIFO position", () => {
-  it("counts active and older waiting jobs ahead from one BullMQ snapshot", async () => {
-    mocks.getRanges.mockResolvedValue([
-      "active-ticket",
-      "older-ticket",
-      "target-ticket",
-      "newer-ticket",
-    ]);
-    const queue = { getRanges: mocks.getRanges };
+  it("counts the active job and older waiting jobs ahead", async () => {
+    for (const id of ["active-ticket", "older-ticket", "target-ticket", "newer-ticket"]) await job(id);
+    const { db } = await import("@print/db");
+    await db().updateTable("jobs").set({ state: "active" }).where("id", "=", "active-ticket").execute();
 
-    await expect(getIngestCountAhead(queue as never, "target-ticket")).resolves.toBe(2);
-    expect(mocks.getRanges).toHaveBeenCalledWith(
-      ["active", "waiting", "paused"],
-      0,
-      INGEST_MAX_WAITING,
-      true,
-    );
+    await expect(getIngestCountAhead(queue, "target-ticket")).resolves.toBe(2);
   });
 
-  it("returns null when the job transitioned out of the snapshot", async () => {
-    mocks.getRanges.mockResolvedValue(["another-ticket"]);
-    await expect(
-      getIngestCountAhead({ getRanges: mocks.getRanges } as never, "target-ticket"),
-    ).resolves.toBeNull();
+  it("returns null when the job is no longer queued", async () => {
+    await job("another-ticket");
+    await expect(getIngestCountAhead(queue, "target-ticket")).resolves.toBeNull();
   });
 });

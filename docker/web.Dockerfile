@@ -1,12 +1,11 @@
 # Next.js web container. The Dockerfile also provides a separate short-lived
-# migration target, while the public runner excludes psql and owner credentials.
-# Builder and runner share the same debian base. Prisma 7 dropped the Rust
-# query engine, so nothing platform-specific is generated any more, but the
-# shared base keeps native addons elsewhere in the tree consistent.
+# migration target that applies the SQLite schema before web and worker start.
+# The database is Node's built-in node:sqlite, so neither image carries a
+# database driver or client package.
 
 FROM node:24-slim@sha256:6f7b03f7c2c8e2e784dcf9295400527b9b1270fd37b7e9a7285cf83b6951452d AS base
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends openssl ca-certificates \
+    && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
     && corepack enable && corepack prepare pnpm@11.12.0 --activate
 WORKDIR /app
@@ -20,16 +19,12 @@ COPY packages/geometry/package.json packages/geometry/
 COPY apps/web/package.json apps/web/
 RUN pnpm install --frozen-lockfile --filter "@print/web..."
 
-# ---------- build: prisma client + next standalone ----------
+# ---------- build: next standalone + the bundled migrator ----------
 FROM deps AS build
 COPY packages ./packages
 COPY apps/web ./apps/web
-# The DB package has no local-workspace runtime dependency. Keep the proven
-# pnpm 9 deploy layout without globally injecting workspace packages into
-# development installs.
-RUN pnpm --filter @print/db generate \
-    && pnpm --filter @print/web build \
-    && pnpm --filter @print/db deploy --legacy /opt/migrate
+RUN pnpm --filter @print/web build \
+    && pnpm --filter @print/db build:cli
 
 # ---------- tools: one-off helpers for the self-host installer ----------
 # Hashes the admin password with the lockfile's own bcryptjs — the library the
@@ -44,27 +39,29 @@ ENTRYPOINT ["node", "apps/web/scripts/hash-password.mjs"]
 FROM base AS runtime-base
 # npm/Corepack/pnpm are build-time tools only. Removing them from the runtime
 # image eliminates their archive/config parsers and associated advisory surface;
-# web and migration modes invoke node/Prisma directly.
+# web and migration modes invoke node directly.
 RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
         /root/.cache/node/corepack /opt/yarn-v1.22.22 \
     && rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
         /usr/local/bin/pnpm /usr/local/bin/pnpx /usr/local/bin/yarn /usr/local/bin/yarnpkg \
     && groupadd -g 1001 nextjs \
-    && useradd -m -u 1001 -g 1001 nextjs
+    && useradd -m -u 1001 -g 1001 nextjs \
+    && mkdir -p /data/db \
+    && chown nextjs:nextjs /data/db \
+    && chmod 0700 /data/db
 COPY docker/web-entrypoint.sh /usr/local/bin/web-entrypoint.sh
 RUN chmod +x /usr/local/bin/web-entrypoint.sh
 
-# ---------- one-shot migration/provisioning image ----------
-# Keep psql and its larger OS dependency tree out of the public web runtime.
+# ---------- one-shot migration image ----------
+# One bundled file plus the .sql migrations. Whichever container first mounts
+# the empty db volume initialises it from /data/db above, owned by nextjs.
 FROM runtime-base AS migrate
 ENV NODE_ENV=production
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends postgresql-client \
-    && rm -rf /var/lib/apt/lists/*
-# The schema and migrations arrive inside the deployed package itself, which is
-# also where the entrypoint runs `prisma migrate deploy` from — no separate copy.
-COPY --from=build /opt/migrate /opt/migrate
-COPY apps/web/scripts/provision-database.mjs /app/provision-database.mjs
+COPY --from=build /app/packages/db/dist/migrate.mjs /app/migrate.mjs
+# One-time Postgres → SQLite import, used by update.sh / install.sh on installs
+# that predate SQLite (see docs/DATABASE.md).
+COPY --from=build /app/packages/db/dist/pg-import.mjs /app/pg-import.mjs
+COPY packages/db/migrations /app/migrations
 COPY apps/web/scripts/seed-settings.mjs /app/seed-settings.mjs
 USER nextjs
 ENTRYPOINT ["/usr/local/bin/web-entrypoint.sh"]
@@ -84,9 +81,9 @@ COPY apps/web/scripts/validate-env.mjs /app/validate-env.mjs
 # Pre-create the data dirs owned by the runtime user. Docker initialises the
 # empty named volumes from these paths, so the mounted volumes inherit nextjs
 # ownership (otherwise they default to root and uploads fail with EACCES).
-RUN mkdir -p /data/uploads/thumbs /data/uploads/tmp /data/pdfs \
+RUN mkdir -p /data/uploads/thumbs /data/uploads/tmp /data/pdfs /data/db \
     && chown -R nextjs:nextjs /data \
-    && chmod 0700 /data/uploads /data/uploads/thumbs /data/uploads/tmp /data/pdfs
+    && chmod 0700 /data/uploads /data/uploads/thumbs /data/uploads/tmp /data/pdfs /data/db
 
 USER nextjs
 EXPOSE 3000

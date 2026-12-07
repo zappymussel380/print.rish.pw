@@ -1,38 +1,25 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { db, findSlice, json, putSetting, type SliceResult } from "@print/db";
+import { insertModel, insertSlice, useTestDatabase } from "@print/db/testing";
 
 const mocks = vi.hoisted(() => ({
-  findUnique: vi.fn(),
-  findFirst: vi.fn(),
-  updateMany: vi.fn(),
-  create: vi.fn(),
+  findSlice: vi.fn(),
+  findSliceByKey: vi.fn(),
   guardMutation: vi.fn(),
   getQuoteSessionId: vi.fn(),
   queueAdd: vi.fn(),
   queueRemove: vi.fn(),
   queueGetJob: vi.fn(),
-  modelCount: vi.fn(),
   rateLimit: vi.fn(),
-  // The stored catalog availability (null = defaults).
-  availability: vi.fn(async (): Promise<{ value: unknown } | null> => null),
 }));
 
-vi.mock("@print/db", () => ({
-  Prisma: { PrismaClientKnownRequestError: class extends Error {} },
-  prisma: {
-    uploadedModel: {
-      findFirst: mocks.findFirst,
-      count: mocks.modelCount,
-    },
-    sliceResult: {
-      findUnique: mocks.findUnique,
-      updateMany: mocks.updateMany,
-      create: mocks.create,
-    },
-    // No live presets for the shop's own materials: the printer as installed.
-    slicerProfileUpload: { findMany: vi.fn(async () => []) },
-    appSetting: { findUnique: mocks.availability },
-  },
-}));
+// Real database. The two slice lookups are spied on (passing through by
+// default) so a test can interleave a concurrent worker write between the
+// route's read and its write, and see what the route asked for.
+vi.mock("@print/db", async () => {
+  const actual = await vi.importActual<typeof import("@print/db")>("@print/db");
+  return { ...actual, findSlice: mocks.findSlice, findSliceByKey: mocks.findSliceByKey };
+});
 
 vi.mock("@/lib/api-util", () => ({
   guardMutation: mocks.guardMutation,
@@ -77,29 +64,60 @@ vi.mock("@/lib/queue", () => ({
 const { GET } = await import("@/app/api/slices/[id]/route");
 const { POST } = await import("@/app/api/slices/route");
 
-beforeEach(() => {
+const SESSION = "22222222-2222-4222-8222-222222222222";
+const MODEL_ID = "33333333-3333-4333-8333-333333333333";
+const SLICE_ID = "44444444-4444-4444-8444-444444444444";
+const ATTEMPT_ID = "55555555-5555-4555-8555-555555555555";
+const HASH = "a".repeat(64);
+
+const sliceRow = async () => (await findSlice(SLICE_ID))!;
+const setSlice = (values: Partial<Omit<SliceResult, "settingsJson" | "rawMeta">>) =>
+  db().updateTable("SliceResult").set(values).where("id", "=", SLICE_ID).execute();
+
+/** The model on screen, and the cached slice the route's key lookup finds. */
+async function seed(slice: Partial<Omit<SliceResult, "settingsJson" | "rawMeta">>) {
+  await insertModel({ id: MODEL_ID, sessionId: SESSION, fileHash: HASH, format: "stl", storedPath: `/data/uploads/${MODEL_ID}.stl` });
+  await insertSlice({ id: SLICE_ID, attemptId: ATTEMPT_ID, fileHash: HASH, slicerVersion: "2.4.1", ...slice });
+  // Whatever key the route derives from the printer profile, it finds this row.
+  mocks.findSliceByKey.mockImplementation(async () => (await vi.importActual<typeof import("@print/db")>("@print/db")).findSlice(SLICE_ID));
+}
+
+const plaRequest = () =>
+  new Request("http://localhost/api/slices", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      modelId: MODEL_ID,
+      settings: { material: "PLA", layerHeightUm: 200, infillPct: 15, supports: "auto" },
+    }),
+  });
+
+beforeEach(async () => {
   vi.clearAllMocks();
+  useTestDatabase();
+  const actual = await vi.importActual<typeof import("@print/db")>("@print/db");
+  mocks.findSlice.mockImplementation(actual.findSlice);
+  mocks.findSliceByKey.mockImplementation(actual.findSliceByKey);
+  mocks.queueGetJob.mockResolvedValue(null);
   mocks.guardMutation.mockResolvedValue(null);
-  mocks.getQuoteSessionId.mockResolvedValue("22222222-2222-4222-8222-222222222222");
+  mocks.getQuoteSessionId.mockResolvedValue(SESSION);
   mocks.queueAdd.mockResolvedValue(undefined);
   mocks.queueRemove.mockResolvedValue(undefined);
-  mocks.modelCount.mockResolvedValue(1);
   mocks.rateLimit.mockResolvedValue({ allowed: true, retryAfterSeconds: 0 });
 });
 
 describe("GET /api/slices/:id", () => {
-  it("rejects malformed ids before Prisma sees them", async () => {
+  it("rejects malformed ids before the database sees them", async () => {
     const res = await GET({} as never, { params: Promise.resolve({ id: "not-a-uuid" }) });
 
     expect(res.status).toBe(404);
     expect(await res.json()).toEqual({
       error: { code: "NOT_FOUND", message: "Unknown slice" },
     });
-    expect(mocks.findUnique).not.toHaveBeenCalled();
+    expect(mocks.findSlice).not.toHaveBeenCalled();
   });
 
   it("returns a clean 404 for unknown UUIDs", async () => {
-    mocks.findUnique.mockResolvedValueOnce(null);
 
     const res = await GET({} as never, {
       params: Promise.resolve({ id: "11111111-1111-4111-8111-111111111111" }),
@@ -113,74 +131,34 @@ describe("GET /api/slices/:id", () => {
 });
 
 describe("POST /api/slices", () => {
-  it("returns reset progress when explicitly retrying a failed slice", async () => {
-    const modelId = "33333333-3333-4333-8333-333333333333";
-    const failed = {
-      id: "44444444-4444-4444-8444-444444444444",
-      attemptId: "55555555-5555-4555-8555-555555555555",
-      fileHash: "a".repeat(64),
-      settingsKey: "orca-2.4.1-a1-v2:stl:PLA:200:15:auto",
-      settingsJson: {},
-      status: "FAILED",
-      progressPct: 97,
-      progressStage: "failed",
-      progressMessage: "Slicing failed",
-      progressUpdatedAt: new Date(),
-      filamentGrams: null,
-      filamentMm: null,
-      printSeconds: null,
-      supportGrams: null,
-      slicerVersion: "2.4.1",
-      rawMeta: null,
-      errorCode: "NO_OUTPUT",
-      errorMessage: "Slicer did not produce output",
-      createdAt: new Date(),
-      completedAt: new Date(),
-    };
-    mocks.findFirst.mockResolvedValueOnce({
-      id: modelId,
-      fileHash: failed.fileHash,
-      storedPath: `/data/uploads/${modelId}.stl`,
-      format: "stl",
-      defaultConfig: null,
-      lockedConfig: null,
-    });
-    mocks.findUnique.mockResolvedValueOnce(failed);
-    mocks.updateMany.mockResolvedValueOnce({ count: 1 });
+  const failed = {
+    status: "FAILED",
+    progressPct: 97,
+    progressStage: "failed",
+    progressMessage: "Slicing failed",
+    errorCode: "NO_OUTPUT",
+    errorMessage: "Slicer did not produce output",
+    completedAt: new Date(),
+  } as const;
 
-    const request = new Request("http://localhost/api/slices", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        modelId,
-        settings: { material: "PLA", layerHeightUm: 200, infillPct: 15, supports: "auto" },
-      }),
-    });
-    const res = await POST(request as never);
+  it("returns reset progress when explicitly retrying a failed slice", async () => {
+    await seed(failed);
+
+    const res = await POST(plaRequest() as never);
 
     expect(res.status).toBe(202);
     expect(await res.json()).toMatchObject({
-      sliceId: failed.id,
+      sliceId: SLICE_ID,
       status: "queued",
       progress: { percent: 0, stage: "queued", message: "Waiting for a slicer" },
       error: null,
     });
-    expect(mocks.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { id: failed.id, attemptId: failed.attemptId, status: "FAILED" },
-        data: expect.objectContaining({
-          attemptId: expect.any(String),
-          status: "QUEUED",
-          progressPct: 0,
-          errorCode: null,
-        }),
-      }),
-    );
+    const row = await sliceRow();
+    expect(row).toMatchObject({ status: "QUEUED", progressPct: 0, errorCode: null, completedAt: null });
+    expect(row.attemptId).not.toBe(ATTEMPT_ID);
     expect(mocks.queueAdd).toHaveBeenCalledWith(
       "slice",
-      expect.objectContaining({
-        attemptId: expect.not.stringMatching(new RegExp(`^${failed.attemptId}$`)),
-      }),
+      expect.objectContaining({ attemptId: row.attemptId }),
       expect.any(Object),
     );
     expect(mocks.queueGetJob).not.toHaveBeenCalled();
@@ -188,131 +166,55 @@ describe("POST /api/slices", () => {
   });
 
   it("does not overwrite a concurrent winner when retrying a failed slice", async () => {
-    const modelId = "33333333-3333-4333-8333-333333333333";
-    const failed = {
-      id: "44444444-4444-4444-8444-444444444444",
-      attemptId: "55555555-5555-4555-8555-555555555555",
-      fileHash: "a".repeat(64),
-      settingsKey: "orca-2.4.1-a1-v2:stl:PLA:200:15:auto",
-      settingsJson: {},
-      status: "FAILED",
-      progressPct: 97,
-      progressStage: "failed",
-      progressMessage: "Slicing failed",
-      progressUpdatedAt: new Date(),
-      filamentGrams: null,
-      filamentMm: null,
-      printSeconds: null,
-      supportGrams: null,
-      slicerVersion: "2.4.1",
-      rawMeta: null,
-      errorCode: "NO_OUTPUT",
-      errorMessage: "Slicer did not produce output",
-      createdAt: new Date(),
-      completedAt: new Date(),
-    };
-    const completed = {
-      ...failed,
-      status: "DONE",
-      progressPct: 100,
-      progressStage: "complete",
-      progressMessage: "Slicing complete",
-      filamentGrams: 12.5,
-      filamentMm: 4200,
-      printSeconds: 3600,
-      errorCode: null,
-      errorMessage: null,
-    };
-    mocks.findFirst.mockResolvedValueOnce({
-      id: modelId,
-      fileHash: failed.fileHash,
-      storedPath: `/data/uploads/${modelId}.stl`,
-      format: "stl",
-      defaultConfig: null,
-      lockedConfig: null,
+    await seed(failed);
+    // The route reads FAILED; a worker finishes another request's retry before
+    // the route's conditional update runs.
+    mocks.findSliceByKey.mockImplementationOnce(async () => {
+      const stale = await sliceRow();
+      await setSlice({
+        attemptId: "66666666-6666-4666-8666-666666666666",
+        status: "DONE",
+        progressPct: 100,
+        progressStage: "complete",
+        progressMessage: "Slicing complete",
+        filamentGrams: 12.5,
+        filamentMm: 4200,
+        printSeconds: 3600,
+        errorCode: null,
+        errorMessage: null,
+      });
+      return stale;
     });
-    mocks.findUnique.mockResolvedValueOnce(failed).mockResolvedValueOnce(completed);
-    mocks.updateMany.mockResolvedValueOnce({ count: 0 });
 
-    const request = new Request("http://localhost/api/slices", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        modelId,
-        settings: { material: "PLA", layerHeightUm: 200, infillPct: 15, supports: "auto" },
-      }),
-    });
-    const res = await POST(request as never);
+    const res = await POST(plaRequest() as never);
 
     expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({ sliceId: failed.id, status: "done" });
-    expect(mocks.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { id: failed.id, attemptId: failed.attemptId, status: "FAILED" },
-      }),
-    );
+    expect(await res.json()).toMatchObject({ sliceId: SLICE_ID, status: "done" });
+    expect(await sliceRow()).toMatchObject({ status: "DONE", attemptId: "66666666-6666-4666-8666-666666666666" });
     expect(mocks.queueRemove).not.toHaveBeenCalled();
     expect(mocks.queueAdd).not.toHaveBeenCalled();
   });
 
   it("does not requeue when a worker completes after the initial status read", async () => {
-    const modelId = "33333333-3333-4333-8333-333333333333";
-    const running = {
-      id: "44444444-4444-4444-8444-444444444444",
-      attemptId: "55555555-5555-4555-8555-555555555555",
-      fileHash: "a".repeat(64),
-      settingsKey: "orca-2.4.1-a1-v2:stl:PLA:200:15:auto",
-      settingsJson: {},
-      status: "RUNNING",
-      progressPct: 90,
-      progressStage: "slicing",
-      progressMessage: "Slicing",
-      progressUpdatedAt: new Date(),
-      filamentGrams: null,
-      filamentMm: null,
-      printSeconds: null,
-      supportGrams: null,
-      slicerVersion: "2.4.1",
-      rawMeta: null,
-      errorCode: null,
-      errorMessage: null,
-      createdAt: new Date(),
-      completedAt: null,
-    };
-    mocks.findFirst.mockResolvedValueOnce({
-      id: modelId,
-      fileHash: running.fileHash,
-      storedPath: `/data/uploads/${modelId}.stl`,
-      format: "stl",
-      defaultConfig: null,
-      lockedConfig: null,
+    await seed({ status: "RUNNING", progressPct: 90, progressStage: "slicing", progressMessage: "Slicing" });
+    // The route reads RUNNING; the worker writes DONE, then marks its job completed.
+    mocks.findSliceByKey.mockImplementationOnce(async () => {
+      const stale = await sliceRow();
+      await setSlice({ status: "DONE", completedAt: new Date() });
+      return stale;
     });
-    mocks.findUnique
-      .mockResolvedValueOnce(running)
-      .mockResolvedValueOnce({ ...running, status: "DONE", completedAt: new Date() });
-    mocks.queueGetJob.mockResolvedValueOnce({
-      getState: vi.fn().mockResolvedValueOnce("completed"),
-    });
+    mocks.queueGetJob.mockResolvedValueOnce({ state: "completed" });
 
-    const request = new Request("http://localhost/api/slices", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        modelId,
-        settings: { material: "PLA", layerHeightUm: 200, infillPct: 15, supports: "auto" },
-      }),
-    });
-    const res = await POST(request as never);
+    const res = await POST(plaRequest() as never);
 
     expect(res.status).toBe(200);
-    expect(mocks.findUnique).toHaveBeenCalledTimes(2);
     expect(mocks.queueRemove).not.toHaveBeenCalled();
     expect(mocks.queueAdd).not.toHaveBeenCalled();
   });
 });
 
 describe("POST /api/slices — layer heights the shop offers", () => {
-  const modelId = "33333333-3333-4333-8333-333333333333";
+  const modelId = MODEL_ID;
   const post = (layerHeightUm: number) =>
     POST(
       new Request("http://localhost/api/slices", {
@@ -321,32 +223,22 @@ describe("POST /api/slices — layer heights the shop offers", () => {
         body: JSON.stringify({ modelId, settings: { material: "PLA", layerHeightUm, infillPct: 15, supports: "auto" } }),
       }) as never,
     );
-  const model = (locked: boolean) => ({
-    id: modelId,
-    fileHash: "a".repeat(64),
-    storedPath: `/data/uploads/${modelId}.3mf`,
-    format: "3mf",
-    defaultConfig: locked ? { layerHeightUm: 120 } : null,
-    lockedConfig: locked ? { layerHeightUm: true } : null,
-  });
+  const model = (locked: boolean) =>
+    insertModel({
+      id: modelId,
+      sessionId: SESSION,
+      fileHash: HASH,
+      storedPath: `/data/uploads/${modelId}.3mf`,
+      format: "3mf",
+      ...(locked ? { defaultConfig: json({ layerHeightUm: 120 }), lockedConfig: json({ layerHeightUm: true }) } : {}),
+    });
 
-  beforeEach(() => {
-    mocks.availability.mockResolvedValue({ value: { materials: { PLA: true }, layerHeights: [160] } });
-    mocks.findUnique.mockResolvedValue(null);
-    mocks.create.mockImplementation(async ({ data }: { data: object }) => ({
-      ...data,
-      status: "QUEUED",
-      progressPct: 0,
-      progressStage: "queued",
-      progressMessage: "Waiting for a slicer",
-      progressUpdatedAt: new Date(),
-      errorCode: null,
-      errorMessage: null,
-    }));
+  beforeEach(async () => {
+    await putSetting("catalogAvailability", { materials: { PLA: true }, layerHeights: [160] });
   });
 
   it("refuses one it doesn't, before the worker sees it", async () => {
-    mocks.findFirst.mockResolvedValueOnce(model(false));
+    await model(false);
     const res = await post(200);
     expect(res.status).toBe(422);
     expect(await res.json()).toMatchObject({ error: { code: "LAYER_HEIGHT_UNAVAILABLE", message: "0.20 mm layers are not offered — pick 0.16 mm." } });
@@ -354,15 +246,15 @@ describe("POST /api/slices — layer heights the shop offers", () => {
   });
 
   it("lets a 3MF that locked a height the shop no longer offers slice at the customer's", async () => {
-    mocks.findFirst.mockResolvedValueOnce(model(true));
+    await model(true);
     const res = await post(160);
     expect(res.status).toBe(202);
     expect(mocks.queueAdd).toHaveBeenCalledWith("slice", expect.objectContaining({ settings: expect.objectContaining({ layerHeightUm: 160 }) }), expect.any(Object));
   });
 
   it("still honours the lock when its height is offered", async () => {
-    mocks.availability.mockResolvedValue({ value: { materials: { PLA: true }, layerHeights: [120, 160] } });
-    mocks.findFirst.mockResolvedValueOnce(model(true));
+    await putSetting("catalogAvailability", { materials: { PLA: true }, layerHeights: [120, 160] });
+    await model(true);
     const res = await post(160);
     expect(res.status).toBe(202);
     expect(mocks.queueAdd).toHaveBeenCalledWith("slice", expect.objectContaining({ settings: expect.objectContaining({ layerHeightUm: 120 }) }), expect.any(Object));

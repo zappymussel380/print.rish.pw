@@ -3,10 +3,10 @@ import { access, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useTestDatabase } from "@print/db/testing";
 
 const mocks = vi.hoisted(() => ({
   state: { dir: "" },
-  count: vi.fn(),
   reserveStorageBytes: vi.fn(),
   releaseStorageReservation: vi.fn(),
   reserveIngestAdmission: vi.fn(),
@@ -18,9 +18,6 @@ const mocks = vi.hoisted(() => ({
   removeQuietly: vi.fn(),
 }));
 
-vi.mock("@print/db", () => ({
-  prisma: { uploadedModel: { count: mocks.count } },
-}));
 
 vi.mock("@/lib/env", () => ({
   env: {
@@ -88,14 +85,14 @@ beforeEach(async () => {
   vi.clearAllMocks();
   mocks.state.dir = await mkdtemp(join(tmpdir(), "print-upload-test-"));
   await mkdir(join(mocks.state.dir, "tmp"), { recursive: true });
-  mocks.count.mockResolvedValue(0);
+  useTestDatabase();
   mocks.reserveStorageBytes.mockResolvedValue("1234:22222222-2222-4222-8222-222222222222");
   mocks.releaseStorageReservation.mockResolvedValue(undefined);
   mocks.reserveIngestAdmission.mockResolvedValue({ position: 0 });
   mocks.releaseIngestAdmission.mockResolvedValue(undefined);
   mocks.getIngestCountAhead.mockResolvedValue(0);
   mocks.queueAdd.mockResolvedValue({ id: "unused" });
-  mocks.queueGetJob.mockResolvedValue(undefined);
+  mocks.queueGetJob.mockResolvedValue(null);
   mocks.sendOperatorAlert.mockResolvedValue(undefined);
   mocks.removeQuietly.mockImplementation(async (path: string | null | undefined) => {
     if (path) await rm(path, { force: true, recursive: true });
@@ -174,7 +171,7 @@ describe("POST /api/uploads queued ingest", () => {
 
   it("cleans admission, temp, and storage when enqueue is confirmed absent", async () => {
     mocks.queueAdd.mockRejectedValue(new Error("connection reset"));
-    mocks.queueGetJob.mockResolvedValue(undefined);
+    mocks.queueGetJob.mockResolvedValue(null);
 
     const response = await POST(uploadRequest(Buffer.from("solid x\nendsolid x\n"), "x.stl") as never);
 
@@ -186,7 +183,7 @@ describe("POST /api/uploads queued ingest", () => {
 
   it("preserves resources when an enqueue outcome cannot be determined", async () => {
     mocks.queueAdd.mockRejectedValue(new Error("connection reset"));
-    mocks.queueGetJob.mockRejectedValue(new Error("redis unavailable"));
+    mocks.queueGetJob.mockRejectedValue(new Error("database unavailable"));
 
     const response = await POST(uploadRequest(Buffer.from("solid x\nendsolid x\n"), "x.stl") as never);
 

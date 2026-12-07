@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { cache } from "react";
-import { prisma } from "@print/db";
+import { db } from "@print/db";
 import {
   CUSTOM_FILAMENT_SLOTS,
   DEFAULT_PRINTER_SPEC,
@@ -44,10 +44,9 @@ export function advancedProfilesEnabled(): boolean {
 export const getPrinterProfile = cache(async (): Promise<PrinterProfileSpec> => {
   const base = getPrinterSpec();
   const advanced = advancedProfilesEnabled();
-  const rows = await prisma.slicerProfileUpload.findMany({
-    where: advanced ? { status: "ACTIVE" } : { status: "ACTIVE", slot: { in: [...CUSTOM_FILAMENT_SLOTS] } },
-    select: { id: true, slot: true, meta: true },
-  });
+  let query = db().selectFrom("SlicerProfileUpload").select(["id", "slot", "meta"]).where("status", "=", "ACTIVE");
+  if (!advanced) query = query.where("slot", "in", [...CUSTOM_FILAMENT_SLOTS]);
+  const rows = await query.execute();
   const live = rows.filter((r) => r.slot && slotInScope(r.slot, advanced));
   return applyActiveProfiles(base, live.map((r) => ({ ...r, slot: r.slot! })));
 });

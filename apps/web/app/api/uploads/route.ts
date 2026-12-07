@@ -6,7 +6,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import busboy from "busboy";
 import { NextResponse, type NextRequest } from "next/server";
-import { prisma } from "@print/db";
+import { db, modelNotQuoted } from "@print/db";
 import { MAX_CANONICAL_ARCHIVE_BYTES } from "@print/geometry";
 import {
   INGEST_ADMISSION_TTL_SECONDS,
@@ -197,9 +197,12 @@ export async function POST(request: NextRequest) {
     // active-quote cap. A quoted model has left the quote being built and the
     // cleanup path can't remove it, so counting it here would permanently wedge
     // a session that once submitted a full quote. Mirrors GET/DELETE in api/models.
-    const existing = await prisma.uploadedModel.count({
-      where: { sessionId, items: { none: {} } },
-    });
+    const { n: existing } = await db()
+      .selectFrom("UploadedModel")
+      .select((eb) => eb.fn.countAll<number>().as("n"))
+      .where("sessionId", "=", sessionId)
+      .where(modelNotQuoted)
+      .executeTakeFirstOrThrow();
     if (existing >= env.maxModelsPerSession) {
       return jsonError(
         422,
@@ -283,13 +286,13 @@ export async function POST(request: NextRequest) {
         await queue.add("ingest", data, { jobId: ticket });
         enqueued = true;
       } catch {
-        // Queue.add is atomic in Redis, but the response can be lost after the
-        // write. Verify by the unguessable ticket before deciding who owns the
+        // The insert may have committed even though the call failed (e.g. a
+        // busy timeout after commit). Verify by the unguessable ticket before deciding who owns the
         // temp file and capacity markers.
         try {
           const existingJob = await queue.getJob(ticket);
           enqueued =
-            existingJob !== undefined &&
+            existingJob != null &&
             existingJob.data.tmpName === data.tmpName &&
             existingJob.data.sessionId === data.sessionId &&
             existingJob.data.originalName === data.originalName &&
@@ -317,7 +320,7 @@ export async function POST(request: NextRequest) {
       }
 
       ownershipTransferred = true;
-      // From here BullMQ is the durable source of truth. Remove the short
+      // From here the job row is the durable source of truth. Remove the short
       // producer marker immediately so real wait/paused/active list lengths —
       // not a two-hour shadow count — enforce subsequent admissions.
       await releaseIngestAdmission(ticket).catch(() => {});

@@ -97,14 +97,14 @@ administrators receive the canonical STL, not an archival source project.
   peer is shared NAT/subnet-router infrastructure, use a dedicated path or
   authenticated proxy link (for example mTLS) rather than trusting unrelated
   callers behind that source.
-- `/api/health` remains publicly reachable and discloses only DB/Redis up/down
-  booleans. Keep it for monitoring or restrict it at the outer edge if that
+- `/api/health` remains publicly reachable and discloses only database and worker
+  up/down booleans. Keep it for monitoring or restrict it at the outer edge if that
   small disclosure is unnecessary.
 - Admin authentication remains one static password and 12-hour non-revocable
   JWTs. The new global failure cap bounds guesses but can itself be exhausted to
   delay an administrator. MFA or an external identity provider is the next
   meaningful improvement.
-- Geometry inspection is bounded, globally serialized by BullMQ, and no longer
+- Geometry inspection is bounded, globally serialized by the job queue, and no longer
   runs on the public web event loop. It still runs synchronously in the trusted
   worker orchestrator; a worst-case parser bug can disrupt slicing/heartbeat in
   that container. A short-lived credential-free child process or dedicated

@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { prisma } from "@print/db";
+import { db, findSlice } from "@print/db";
 import { UUID_RE } from "@print/shared";
 import { jsonError } from "@/lib/api-util";
 import { clientIp, rateLimit, RATE_LIMITS } from "@/lib/security";
@@ -27,11 +27,14 @@ export async function GET(request: NextRequest, ctx: { params: Promise<{ id: str
     response.headers.set("Retry-After", String(limit.retryAfterSeconds));
     return response;
   }
-  const row = await prisma.sliceResult.findUnique({ where: { id } });
+  const row = await findSlice(id);
   if (!row) return jsonError(404, "NOT_FOUND", "Unknown slice");
-  const ownsMatchingModel = await prisma.uploadedModel.count({
-    where: { sessionId, fileHash: row.fileHash },
-  });
-  if (ownsMatchingModel === 0) return jsonError(404, "NOT_FOUND", "Unknown slice");
+  const ownsMatchingModel = await db()
+    .selectFrom("UploadedModel")
+    .select("id")
+    .where("sessionId", "=", sessionId)
+    .where("fileHash", "=", row.fileHash)
+    .executeTakeFirst();
+  if (!ownsMatchingModel) return jsonError(404, "NOT_FOUND", "Unknown slice");
   return NextResponse.json(serializeSlice(row));
 }

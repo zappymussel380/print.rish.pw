@@ -1,5 +1,5 @@
 import { cache } from "react";
-import { type Prisma, prisma } from "@print/db";
+import { db, getSettingRow, putSetting } from "@print/db";
 import { normalizeRetention, toRetentionPolicy, type RetentionPolicy, type RetentionSettings } from "@print/shared";
 import { env } from "./env";
 
@@ -30,7 +30,7 @@ export const getRetention = cache(
   async (): Promise<{ settings: RetentionSettings; saved: boolean; policy: RetentionPolicy }> => {
     const fallback = envRetention();
     try {
-      const row = await prisma.appSetting.findUnique({ where: { key: RETENTION_KEY } });
+      const row = await getSettingRow(RETENTION_KEY);
       const saved = normalizeRetention(row?.value ?? null, fallback);
       return saved
         ? { settings: saved, saved: true, policy: toRetentionPolicy(saved) }
@@ -42,12 +42,8 @@ export const getRetention = cache(
 );
 
 export async function saveRetention(settings: RetentionSettings): Promise<void> {
-  const value = settings as unknown as Prisma.InputJsonObject;
-  await prisma.appSetting.upsert({
-    where: { key: RETENTION_KEY },
-    create: { key: RETENTION_KEY, value },
-    update: { value },
-  });
+  const value = settings;
+  await putSetting(RETENTION_KEY, value);
 }
 
 const FINISHED = ["COMPLETED", "DELIVERED", "CANCELLED"] as const;
@@ -57,14 +53,33 @@ const FINISHED = ["COMPLETED", "DELIVERED", "CANCELLED"] as const;
  *  whose every quotation finished more than `days` ago). */
 export async function purgePreview(days: number): Promise<{ uploads: number; finishedFiles: number }> {
   const cutoff = new Date(Date.now() - days * 86_400_000);
-  const [uploads, finishedFiles] = await Promise.all([
-    prisma.uploadedModel.count({ where: { createdAt: { lt: cutoff }, items: { none: {} } } }),
-    prisma.uploadedModel.count({
-      where: {
-        storedPath: { not: "" },
-        items: { some: {}, every: { quotation: { status: { in: [...FINISHED] }, updatedAt: { lt: cutoff } } } },
-      },
-    }),
-  ]);
-  return { uploads, finishedFiles };
+  const uploads = await db()
+    .selectFrom("UploadedModel as m")
+    .select((eb) => eb.fn.countAll<number>().as("n"))
+    .where("m.createdAt", "<", cutoff)
+    .where(({ not, exists, selectFrom }) =>
+      not(exists(selectFrom("QuotationItem as i").select("i.id").whereRef("i.modelId", "=", "m.id"))),
+    )
+    .executeTakeFirstOrThrow();
+  // Quoted at least once, and every quotation it is on finished before the cutoff.
+  const finishedFiles = await db()
+    .selectFrom("UploadedModel as m")
+    .select((eb) => eb.fn.countAll<number>().as("n"))
+    .where("m.storedPath", "!=", "")
+    .where(({ exists, selectFrom }) => exists(selectFrom("QuotationItem as i").select("i.id").whereRef("i.modelId", "=", "m.id")))
+    .where(({ not, exists, selectFrom }) =>
+      not(
+        exists(
+          selectFrom("QuotationItem as i")
+            .innerJoin("Quotation as q", "q.id", "i.quotationId")
+            .select("i.id")
+            .whereRef("i.modelId", "=", "m.id")
+            .where((inner) =>
+              inner.or([inner("q.status", "not in", [...FINISHED]), inner("q.updatedAt", ">=", cutoff)]),
+            ),
+        ),
+      ),
+    )
+    .executeTakeFirstOrThrow();
+  return { uploads: Number(uploads.n), finishedFiles: Number(finishedFiles.n) };
 }

@@ -2,26 +2,21 @@
 
 Copy `.env.example` to `.env`, fill in values, and run `chmod 0600 .env`.
 Production secrets have no usable defaults and are validated before startup.
-Passwords embedded in URLs must be percent-encoded.
 
-## Core and database roles
+## Core and database
 
 | Variable | Required | Default | Notes |
 | --- | --- | --- | --- |
 | `APP_ORIGIN` | production | local HTTP origin | Exact public origin used for CSRF, cookies, CSP/HSTS, and generated links. Production requires HTTPS and no path/query. |
 | `PROXY_BIND` | deployment | `127.0.0.1` | Host address for compose port 8080. Use only the private address reached by the public proxy; never `0.0.0.0`. |
 | `TRUSTED_PROXY_CIDR` | compose | none | Required exact transport source allowed to assert client IP/scheme. Accepts one IPv4 host (no prefix or `/32`) or unbracketed IPv6 host (no prefix or `/128`); startup rejects subnets, lists, hostnames, and invalid/config syntax. |
-| `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | compose | none | Schema owner created by the Postgres image. Use a long random owner password. |
-| `MIGRATION_DATABASE_URL` | production | none | Schema-owner URL used only by the short-lived `migrate` service. |
-| `DATABASE_URL` | yes | none | Distinct `print_web`-style runtime URL. The migration task provisions broad business-table DML, column-scoped `SliceResult` writes that exclude slicer measurements/raw metadata, and no DDL rights. |
-| `WORKER_DATABASE_URL` | compose | none | Distinct worker runtime URL. It receives only model/slice/retention table grants. |
-| `REDIS_PASSWORD` | compose | none | Long random Redis server password. |
-| `REDIS_URL` | local/non-compose | local Redis | Authenticated Redis URL. Compose constructs service-specific URLs from `REDIS_PASSWORD`. |
+| `DATABASE_PATH` | non-compose | `/data/db/print.sqlite` | The SQLite file shared by web and worker. Compose sets it; set it only for `pnpm dev` outside Docker. Must be an absolute path on a local filesystem. |
 
-Migration, web, and worker database usernames and passwords must all be
-different and each password must be at least 32 bytes. On every deployment the
-migration task reapplies least-privilege grants before long-running services
-start.
+The PostgreSQL and Redis variables (`POSTGRES_*`, `MIGRATION_DATABASE_URL`,
+`DATABASE_URL`, `WORKER_DATABASE_URL`, `REDIS_PASSWORD`, `REDIS_URL`) are no
+longer read by any service. Keep them in `.env` until the one-time move to
+SQLite has run (see [DATABASE.md](DATABASE.md#moving-from-postgresql-one-time-december-2026));
+after that they can be deleted.
 
 Despite its historical name, `TRUSTED_PROXY_CIDR` is deliberately a single-host
 allowlist, not a network. It must match the outer proxy's transport address as
@@ -72,7 +67,7 @@ one. Review vendor retention/access terms before enabling it.
 | `UPLOAD_RETENTION_HOURS` | `48` | Unattached upload lifetime. This and the two below apply until admin → Settings → File clean-up is saved. |
 | `FILE_RETENTION_DAYS` | `30` | Model-file lifetime after all referencing quotations are terminal and old. Quotation/model rows and PDFs remain until the quotation sweep. |
 | `QUOTATION_RETENTION_DAYS` | `90` | Deletion threshold measured from `updatedAt` for `COMPLETED`, `DELIVERED`, and `CANCELLED` quotations. Policy caps the threshold at 90 days, so larger values are reduced to 90; the next daily sweep deletes the quotation and its customer/contact/address data, items/history, PDF, and models that become unreferenced. Non-terminal quotations do not age out. |
-| `PRINT_DB_DIR`, `PRINT_UPLOAD_DIR`, `PRINT_PDF_DIR`, `PRINT_REDIS_DIR` | none | Required host paths when using `docker-compose.vault.yml`. |
+| `PRINT_DB_DIR`, `PRINT_UPLOAD_DIR`, `PRINT_PDF_DIR` | none | Required host paths when using `docker-compose.vault.yml`. |
 
 ## Worker
 
@@ -91,7 +86,7 @@ one. Review vendor retention/access terms before enabling it.
 | `STORAGE_UID` / `STORAGE_GID` | `1001` / `1001` | Durable storage owner. |
 | `LOG_LEVEL` | `info` | Structured web/worker log level. |
 | `ALLOW_INSECURE_SLICER` | false | Dangerous local-development escape hatch. Ignored in production; never deploy it. |
-| `STUB_SLICER` | false | Source-run HTTP-flow harness only. Literal `true` requires `NODE_ENV=development` or `test`; worker startup refuses it otherwise. It writes synthetic cache rows, so use only disposable integration PostgreSQL and Redis stores. Intentionally absent from Compose. |
+| `STUB_SLICER` | false | Source-run HTTP-flow harness only. Literal `true` requires `NODE_ENV=development` or `test`; worker startup refuses it otherwise. It writes synthetic cache rows, so use only a disposable database file. Intentionally absent from Compose. |
 
 The worker also receives `MAX_UPLOAD_MB`, `MAX_SESSION_UPLOAD_MB`,
 `MAX_MODELS_PER_SESSION`, and `STORAGE_RESERVE_MB`, because the ingest consumer
@@ -102,14 +97,12 @@ not deployment tuning knobs.
 
 ## Process exposure
 
-- `migrate`: only the owner URL plus the two runtime URLs; exits after migrations
-  and grants.
-- `web`: explicit allowlist of its runtime DB URL, Redis URL, session/admin and
-  configured provider secrets, and web quota settings. It never receives the
-  migration/worker database URLs or the PostgreSQL owner password.
-- `worker`: worker DB URL, authenticated Redis URL, storage paths, and worker
-  knobs only. It receives no session/admin/provider secrets or internet-facing
-  network. Heartbeat alerting is observed and sent by web. Each Orca process
+- `migrate`: only `DATABASE_PATH` and the `db` volume, no network; exits after
+  applying migrations.
+- `web`: explicit allowlist of the database path, session/admin and configured
+  provider secrets, and web quota settings.
+- `worker`: the database path, storage paths, and worker knobs only. It
+  receives no session/admin/provider secrets and has no network at all. Heartbeat alerting is observed and sent by web. Each Orca process
   gets a private model copy and a minimal explicit, credential-free environment
   containing only process basics such as `PATH`, locale, `HOME`, and
   `XDG_RUNTIME_DIR`. Compose CPU, memory, and PID limits apply to the whole

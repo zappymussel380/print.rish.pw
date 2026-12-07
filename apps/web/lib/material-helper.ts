@@ -1,5 +1,5 @@
 import { cache } from "react";
-import { type Prisma, prisma } from "@print/db";
+import { getSettingRow, putSetting } from "@print/db";
 import {
   defaultMaterialHelper,
   normalizeMaterialHelper,
@@ -16,7 +16,7 @@ export const MATERIAL_HELPER_KEY = "materialHelper";
 /** The helper's settings; the defaults when nothing is saved or it can't be read. */
 export const getMaterialHelper = cache(async (): Promise<MaterialHelperSettings> => {
   try {
-    const row = await prisma.appSetting.findUnique({ where: { key: MATERIAL_HELPER_KEY } });
+    const row = await getSettingRow(MATERIAL_HELPER_KEY);
     return row ? normalizeMaterialHelper(row.value) : defaultMaterialHelper();
   } catch {
     return defaultMaterialHelper();
@@ -30,10 +30,6 @@ export function toPublicHelper(settings: MaterialHelperSettings, availability: A
 }
 
 export async function saveMaterialHelper(settings: MaterialHelperSettings): Promise<void> {
-  const value = settings as unknown as Prisma.InputJsonObject;
-  await prisma.appSetting.upsert({
-    where: { key: MATERIAL_HELPER_KEY },
-    create: { key: MATERIAL_HELPER_KEY, value },
-    update: { value },
-  });
+  const value = settings;
+  await putSetting(MATERIAL_HELPER_KEY, value);
 }

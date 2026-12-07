@@ -1,16 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { insertModel, useTestDatabase } from "@print/db/testing";
 
 const mocks = vi.hoisted(() => ({
-  findUnique: vi.fn(),
   getQuoteSessionId: vi.fn(),
   isAdmin: vi.fn(),
   rateLimitBytes: vi.fn(),
   openPrivateFile: vi.fn(),
 }));
 
-vi.mock("@print/db", () => ({
-  prisma: { uploadedModel: { findUnique: mocks.findUnique } },
-}));
 
 vi.mock("@/lib/api-util", () => ({
   jsonError: (status: number, code: string, message: string) =>
@@ -49,9 +46,10 @@ const retainedModel = {
   originalName: "part.stl",
 };
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.clearAllMocks();
-  mocks.findUnique.mockResolvedValue(retainedModel);
+  useTestDatabase();
+  await insertModel(retainedModel);
   mocks.isAdmin.mockResolvedValue(false);
 });
 

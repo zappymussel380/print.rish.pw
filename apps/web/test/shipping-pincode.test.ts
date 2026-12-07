@@ -5,13 +5,14 @@ const mocks = vi.hoisted(() => ({
   getQuoteSessionId: vi.fn(),
   rateLimit: vi.fn(),
   readJsonBody: vi.fn(),
-  findMany: vi.fn(),
+  findSessionModel: vi.fn(),
   getShippingConfig: vi.fn(),
 }));
 
-vi.mock("@print/db", () => ({
-  prisma: { uploadedModel: { findMany: mocks.findMany } },
-}));
+vi.mock("@print/db", async () => {
+  const actual = await vi.importActual<typeof import("@print/db")>("@print/db");
+  return { ...actual, findSessionModel: mocks.findSessionModel };
+});
 vi.mock("@/lib/api-util", async () => {
   const actual = await vi.importActual<typeof import("@/lib/api-util")>("@/lib/api-util");
   return { ...actual, readJsonBody: mocks.readJsonBody };
@@ -33,7 +34,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.getQuoteSessionId.mockResolvedValue("11111111-1111-4111-8111-111111111111");
   mocks.rateLimit.mockResolvedValue({ allowed: true, retryAfterSeconds: 0 });
-  mocks.findMany.mockResolvedValue([]);
+  mocks.findSessionModel.mockResolvedValue(null);
   mocks.getShippingConfig.mockResolvedValue({ live: true, email: "api@shop.test", password: "pw", pickupPincode: "781001" });
 });
 
@@ -45,7 +46,7 @@ describe("POST /api/shipping pincode validation", () => {
 
     expect(res.status).toBe(400);
     expect(await res.json()).toMatchObject({ error: { code: "BAD_PINCODE" } });
-    expect(mocks.findMany).not.toHaveBeenCalled();
+    expect(mocks.findSessionModel).not.toHaveBeenCalled();
   });
 
   it("rejects a missing pincode the same way", async () => {
@@ -63,7 +64,7 @@ describe("POST /api/shipping pincode validation", () => {
     const res = await POST(fakeReq());
 
     expect(res.status).toBe(400);
-    expect(mocks.findMany).not.toHaveBeenCalled();
+    expect(mocks.findSessionModel).not.toHaveBeenCalled();
   });
 
   it("gets past the pincode gate on a well-formed one", async () => {

@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { prisma } from "@print/db";
+import { db, modelNotQuoted } from "@print/db";
 import { fitsBed, modelConfigSchema, type ModelConfig } from "@print/shared";
 import { getPrinterProfile } from "@/lib/printer";
 import { guardMutation, readJsonBody } from "@/lib/api-util";
@@ -77,32 +77,37 @@ export async function GET(request: NextRequest) {
   if (!sessionId) return NextResponse.json(includeModels ? { count: 0, models: [] } : { count: 0 });
 
   if (includeModels) {
-    const models = await prisma.uploadedModel.findMany({
-      where: { sessionId, items: { none: {} } },
-      orderBy: { createdAt: "asc" },
-      select: {
-        id: true,
-        originalName: true,
-        format: true,
-        sizeBytes: true,
-        bboxXMm: true,
-        bboxYMm: true,
-        bboxZMm: true,
-        volumeCm3: true,
-        partCount: true,
-        defaultConfig: true,
-        sourceConfig: true,
-        lockedConfig: true,
-      },
-    });
+    const models = await db()
+      .selectFrom("UploadedModel")
+      .select([
+        "id",
+        "originalName",
+        "format",
+        "sizeBytes",
+        "bboxXMm",
+        "bboxYMm",
+        "bboxZMm",
+        "volumeCm3",
+        "partCount",
+        "defaultConfig",
+        "sourceConfig",
+        "lockedConfig",
+      ])
+      .where("sessionId", "=", sessionId)
+      .where(modelNotQuoted)
+      .orderBy("createdAt", "asc")
+      .execute();
     const { bedMm } = await getPrinterProfile();
     return NextResponse.json({ count: models.length, models: models.map((m) => serializeModel(m, bedMm)) });
   }
 
-  const count = await prisma.uploadedModel.count({
-    where: { sessionId, items: { none: {} } },
-  });
-  return NextResponse.json({ count });
+  const { n } = await db()
+    .selectFrom("UploadedModel")
+    .select((eb) => eb.fn.countAll<number>().as("n"))
+    .where("sessionId", "=", sessionId)
+    .where(modelNotQuoted)
+    .executeTakeFirstOrThrow();
+  return NextResponse.json({ count: Number(n) });
 }
 
 /** Clear this session's *stranded* uploads — unattached to any quotation AND not
@@ -133,26 +138,28 @@ export async function DELETE(request: NextRequest) {
     if (Array.isArray(body?.keep)) keep = body.keep.filter((x): x is string => typeof x === "string");
   }
 
-  const stale = await prisma.uploadedModel.findMany({
-    // Only add the id filter when there's something to keep — `notIn: []` has
-    // had inconsistent semantics across Prisma versions; omitting it is the
-    // unambiguous "no exclusion" (clear everything unattached) case.
-    where: { sessionId, items: { none: {} }, ...(keep.length ? { id: { notIn: keep } } : {}) },
-    select: { id: true, format: true },
-  });
+  let staleQuery = db()
+    .selectFrom("UploadedModel")
+    .select(["id", "format"])
+    .where("sessionId", "=", sessionId)
+    .where(modelNotQuoted);
+  if (keep.length) staleQuery = staleQuery.where("id", "not in", keep);
+  const stale = await staleQuery.execute();
 
   let cleared = 0;
   for (const model of stale) {
-    // Delete the row FIRST, re-asserting `items: { none: {} }` in the same
-    // statement. Prisma compiles this to a single atomic `DELETE ... WHERE NOT
-    // EXISTS(items)`, so a checkout that attached this model between the
-    // findMany above and here wins the race: count comes back 0 and we leave
-    // its files on disk. Only once we own the deletion do we unlink the
-    // artefacts — never before, so a live quotation can't lose its files.
-    const { count } = await prisma.uploadedModel.deleteMany({
-      where: { id: model.id, items: { none: {} } },
-    });
-    if (count === 0) continue;
+    // Delete the row FIRST, re-asserting "on no quotation" in the same atomic
+    // `DELETE ... WHERE NOT EXISTS(items)`, so a checkout that attached this
+    // model between the select above and here wins the race: nothing is
+    // deleted and we leave its files on disk. Only once we own the deletion do
+    // we unlink the artefacts — never before, so a live quotation can't lose
+    // its files.
+    const deleted = await db()
+      .deleteFrom("UploadedModel")
+      .where("id", "=", model.id)
+      .where(modelNotQuoted)
+      .executeTakeFirst();
+    if (Number(deleted.numDeletedRows) === 0) continue;
     await removeQuietly(modelPath(model.id, model.format));
     await removeQuietly(thumbPath(model.id));
     cleared += 1;

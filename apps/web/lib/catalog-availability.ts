@@ -1,5 +1,5 @@
 import { cache } from "react";
-import { Prisma, prisma } from "@print/db";
+import { db, getSettingRow, putSetting } from "@print/db";
 import {
   CUSTOM_FILAMENT_SLOTS,
   CUSTOM_MATERIAL_IDS,
@@ -22,7 +22,7 @@ export const CATALOG_AVAILABILITY_KEY = "catalogAvailability";
  *  `cache()` dedupes the read within a single request (page + its API calls). */
 export const getStoredCatalogAvailability = cache(async (): Promise<Availability> => {
   try {
-    const row = await prisma.appSetting.findUnique({ where: { key: CATALOG_AVAILABILITY_KEY } });
+    const row = await getSettingRow(CATALOG_AVAILABILITY_KEY);
     return normalizeAvailability(row?.value ?? null);
   } catch {
     // A read failure must never take the quote/pricing pages down — fall back to
@@ -34,10 +34,12 @@ export const getStoredCatalogAvailability = cache(async (): Promise<Availability
 /** The shop's own materials that have a live, test-sliced filament profile. */
 export const getReadyCustomMaterials = cache(async (): Promise<ReadonlySet<CustomMaterialId>> => {
   try {
-    const rows = await prisma.slicerProfileUpload.findMany({
-      where: { status: "ACTIVE", slot: { in: [...CUSTOM_FILAMENT_SLOTS] } },
-      select: { slot: true },
-    });
+    const rows = await db()
+      .selectFrom("SlicerProfileUpload")
+      .select("slot")
+      .where("status", "=", "ACTIVE")
+      .where("slot", "in", [...CUSTOM_FILAMENT_SLOTS])
+      .execute();
     return new Set(rows.flatMap((r) => (r.slot ? [slotMaterial(r.slot as ProfileSlot) as CustomMaterialId] : [])));
   } catch {
     // Unknown means not ready: a custom material is never offered on a guess.
@@ -53,12 +55,8 @@ export const getCatalogAvailability = cache(async (): Promise<Availability> => {
 });
 
 async function writeAvailability(normalized: Availability): Promise<Availability> {
-  const value = normalized as unknown as Prisma.InputJsonObject;
-  await prisma.appSetting.upsert({
-    where: { key: CATALOG_AVAILABILITY_KEY },
-    create: { key: CATALOG_AVAILABILITY_KEY, value },
-    update: { value },
-  });
+  const value = normalized;
+  await putSetting(CATALOG_AVAILABILITY_KEY, value);
   return normalized;
 }
 
