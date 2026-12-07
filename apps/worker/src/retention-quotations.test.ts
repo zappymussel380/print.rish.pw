@@ -1,9 +1,14 @@
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { vi } from "@print/shared/test-vi";
 import { db, findModel, findQuotation, newId, rawDatabase } from "@print/db";
 import { insertItem, insertModel, insertQuotation, useTestDatabase } from "@print/db/testing";
+const __actual = [
+  { ...(await import("@print/db")) } as typeof import("@print/db"),
+  { ...(await import("./config.js")) } as typeof import("./config.js"),
+] as const;
 
 /** Retention end to end: real rows, real files, and the races it must lose. */
 
@@ -13,7 +18,7 @@ const state = vi.hoisted(() => ({ dir: "", pdfDir: "" }));
 const notQuoted = vi.hoisted(() => ({ calls: 0, hook: null as null | ((call: number) => void) }));
 
 vi.mock("@print/db", async () => {
-  const actual = await vi.importActual<typeof import("@print/db")>("@print/db");
+  const actual = __actual[0];
   return {
     ...actual,
     modelNotQuoted: ((eb: Parameters<typeof actual.modelNotQuoted>[0]) => {
@@ -24,7 +29,7 @@ vi.mock("@print/db", async () => {
   };
 });
 
-vi.mock("./config.js", () => ({
+vi.mock("./config.js", async () => ({ ...__actual[1], ...(await (() => ({
   config: {
     get uploadDir() {
       return state.dir;
@@ -36,7 +41,7 @@ vi.mock("./config.js", () => ({
     fileRetentionDays: 365,
     quotationRetentionDays: 90,
   },
-}));
+}))()) }));
 
 const { runRetention } = await import("./retention");
 const log = { info: vi.fn(), error: vi.fn(), warn: vi.fn() } as never;

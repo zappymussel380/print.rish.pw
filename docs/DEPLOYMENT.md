@@ -31,7 +31,7 @@ Generate independent random values. Do not reuse passwords:
 
 ```bash
 openssl rand -hex 32   # SESSION_SECRET
-pnpm --filter @print/web hash-password
+pnpm --filter @print/server hash-password
 ```
 
 The password helper prompts on the terminal (at least 12 characters, at most 72

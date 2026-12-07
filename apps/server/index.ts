@@ -1,0 +1,41 @@
+/**
+ * API server (Bun). Serves every /api/* route that the Next app used to; the
+ * compose nginx sends /api/ here and everything else to Next.
+ */
+import { closeDatabase } from "@print/db";
+import { logger } from "./lib/logger";
+import { handle } from "./server/router";
+
+const port = Number(process.env.PORT ?? 3001);
+const hostname = process.env.HOSTNAME ?? "0.0.0.0";
+
+const server = Bun.serve({
+  port,
+  hostname,
+  // Model uploads are capped at 300 MiB by the route; leave room for multipart
+  // framing. Every other route enforces its own, much smaller, byte ceiling.
+  maxRequestBodySize: 302 * 1024 * 1024,
+  // Seconds a connection may sit with no bytes moving. Slow uploads keep
+  // sending, so this only reaps stalled clients; the route's own 10-minute
+  // absolute deadline still applies.
+  idleTimeout: 120,
+  fetch: handle,
+  error(error) {
+    logger.error({ err: String(error) }, "server error");
+    return Response.json({ error: { code: "INTERNAL", message: "Something went wrong." } }, { status: 500 });
+  },
+});
+
+logger.info({ port: server.port }, "api server listening");
+
+let stopping = false;
+async function shutdown(signal: string) {
+  if (stopping) return;
+  stopping = true;
+  logger.info({ signal }, "api server stopping");
+  await server.stop();
+  closeDatabase();
+  process.exit(0);
+}
+process.on("SIGTERM", () => void shutdown("SIGTERM"));
+process.on("SIGINT", () => void shutdown("SIGINT"));

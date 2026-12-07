@@ -11,11 +11,11 @@ import {
   type MaterialId,
 } from "@print/shared";
 import { RecentPrintsGrid } from "@/components/showcase/recent-prints-grid";
-import { getCatalogAvailability } from "@/lib/catalog-availability";
-import { getPricing } from "@/lib/pricing-settings";
-import { getSiteProfile } from "@/lib/site-profile";
+import { getCatalogAvailability } from "@print/server/lib/catalog-availability";
+import { getPricing } from "@print/server/lib/pricing-settings";
+import { getSiteProfile } from "@print/server/lib/site-profile";
 import { HOMEPAGE_MODEL_SOURCES } from "@/lib/model-sources";
-import { getRecentPrints } from "@/lib/recent-prints";
+import { getRecentPrints } from "@print/server/lib/recent-prints";
 
 const steps = (printerName: string) => [
   {

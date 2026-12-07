@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { COLOUR_IDS, MATERIAL_IDS } from "./quote-types";
 import {
   MASTER_COLOURS,

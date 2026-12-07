@@ -30,7 +30,7 @@ transport peer internally as `X-Proxy-Peer-IP`.
 | Variable | Required | Notes |
 | --- | --- | --- |
 | `SESSION_SECRET` | yes | At least 32 random bytes; signs purpose-separated quote, admin, and shipping tokens. Generate with `openssl rand -hex 32`. |
-| `ADMIN_PASSWORD_HASH` | yes | Generate with the prompt-only `pnpm --filter @print/web hash-password`. Input must have at least 12 characters and at most 72 UTF-8 bytes. |
+| `ADMIN_PASSWORD_HASH` | yes | Generate with the prompt-only `pnpm --filter @print/server hash-password`. Input must have at least 12 characters and at most 72 UTF-8 bytes. |
 
 Docker Compose interpolates `$` in `.env`; double every `$` in the bcrypt hash
 to `$$`. The container receives the intended single-dollar value.

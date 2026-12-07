@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { supportGramsOf, supportShare } from "./gcode-support";
 
 const orca = (lines: string[]) => lines.join("\n");

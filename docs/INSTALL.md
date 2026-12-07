@@ -34,7 +34,7 @@ Generate values without putting the plaintext admin password in argv:
 
 ```bash
 openssl rand -hex 32
-pnpm --filter @print/web hash-password
+pnpm --filter @print/server hash-password
 ```
 
 The password helper requires at least 12 characters and at most 72 UTF-8 bytes.
@@ -91,7 +91,7 @@ pnpm test
 pnpm typecheck
 pnpm audit
 pnpm --filter @print/db studio
-pnpm --filter @print/web hash-password
+pnpm --filter @print/server hash-password
 ```
 
 See [ORCA-PROFILES.md](ORCA-PROFILES.md) for the pinned slicer/profile workflow.

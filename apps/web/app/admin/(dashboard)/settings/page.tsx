@@ -6,10 +6,10 @@ import { RetentionEditor } from "@/components/admin/retention-editor";
 import { ShippingEditor } from "@/components/admin/shipping-editor";
 import { TaxEditor } from "@/components/admin/tax-editor";
 import { requireAdminPage } from "@/lib/admin-page";
-import { getMailConfig, toMailAdminView } from "@/lib/mail-settings";
-import { getRetention } from "@/lib/retention-settings";
-import { getShippingConfig, toAdminView } from "@/lib/shipping-settings";
-import { getTax } from "@/lib/tax-settings";
+import { getMailConfig, toMailAdminView } from "@print/server/lib/mail-settings";
+import { getRetention } from "@print/server/lib/retention-settings";
+import { getShippingConfig, toAdminView } from "@print/server/lib/shipping-settings";
+import { getTax } from "@print/server/lib/tax-settings";
 
 export const metadata: Metadata = { title: "Settings · Admin" };
 

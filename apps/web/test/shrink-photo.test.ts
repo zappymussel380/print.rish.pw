@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { KEEP_PNG_UNDER_BYTES, SHOWCASE_MAX_EDGE_PX, fitWithin, needsReencode } from "@/lib/shrink-photo";
 
 describe("fitWithin", () => {

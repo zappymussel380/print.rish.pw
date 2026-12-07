@@ -10,10 +10,10 @@ import {
   type StockMaterialId,
 } from "@print/shared";
 import { PageIntro } from "@/components/shell/page-intro";
-import { getCatalogAvailability } from "@/lib/catalog-availability";
-import { getPricing } from "@/lib/pricing-settings";
-import { getSiteProfile } from "@/lib/site-profile";
-import { getTax } from "@/lib/tax-settings";
+import { getCatalogAvailability } from "@print/server/lib/catalog-availability";
+import { getPricing } from "@print/server/lib/pricing-settings";
+import { getSiteProfile } from "@print/server/lib/site-profile";
+import { getTax } from "@print/server/lib/tax-settings";
 
 export async function generateMetadata(): Promise<Metadata> {
   const { brandName } = await getSiteProfile();

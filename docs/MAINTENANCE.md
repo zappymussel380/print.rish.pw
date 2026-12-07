@@ -221,7 +221,7 @@ docker compose logs -f web worker migrate
 Admin password:
 
 ```bash
-pnpm --filter @print/web hash-password
+pnpm --filter @print/server hash-password
 ```
 
 Put the doubled-dollar hash in production `.env` and recreate web. Changing the

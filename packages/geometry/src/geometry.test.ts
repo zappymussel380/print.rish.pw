@@ -2,7 +2,7 @@ import { DOMParser, type Document, type Element } from "@xmldom/xmldom";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { strToU8, zipSync } from "fflate";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import {
   extract3mfPlates,
   extract3mfSourceConfig,
@@ -47,7 +47,9 @@ describe("parseModel", () => {
     } catch (err) {
       expect((err as ModelParseError).code).toBe("ZIP_BOMB");
     }
-  });
+    // Two full inflates up to the extraction cap: ~1.5 s each on Node, ~7 s on
+    // Bun's JavaScriptCore (production parses run on Node).
+  }, 30_000);
 
   /** Regression: a detailed but entirely ordinary Bambu Studio export was
    *  refused as a zip bomb. Its `3D/3dmodel.model` was 99.8 MiB of XML at a

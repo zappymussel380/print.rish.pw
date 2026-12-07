@@ -1,10 +1,10 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { getPrinterSpec } from "@/lib/printer";
+import { getPrinterSpec } from "@print/server/lib/printer";
 import { PageIntro } from "@/components/shell/page-intro";
 import { RecentPrintsGrid } from "@/components/showcase/recent-prints-grid";
-import { getStoredCatalogAvailability } from "@/lib/catalog-availability";
-import { getRecentPrints } from "@/lib/recent-prints";
+import { getStoredCatalogAvailability } from "@print/server/lib/catalog-availability";
+import { getRecentPrints } from "@print/server/lib/recent-prints";
 
 export const dynamic = "force-dynamic";
 

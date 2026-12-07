@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { CATALOG, DEFAULT_MODEL_CONFIG, settingsKey } from "@print/shared";
 import { computePricing } from "@/lib/pricing-client";
 import { type QuoteModel, sliceCacheKey } from "@/lib/quote-store";

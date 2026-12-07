@@ -8,8 +8,9 @@ import {
 } from "@print/shared/session-constants";
 
 /** Edge proxy (`middleware.ts` before Next 16): applies the
- *  Content-Security-Policy + security headers to every response, and gates the
- *  admin area. Keeps its own verification logic (no next/headers import) so it
+ *  Content-Security-Policy + security headers to every page response, and
+ *  gates the admin pages. /api is served by apps/server, which applies its own
+ *  headers and admin gate. Keeps its own verification logic (no next/headers import) so it
  *  stays edge-compatible; it re-verifies the same HS256 admin cookie that
  *  lib/session.ts issues, sharing only the token and cookie-name constants. */
 
@@ -89,24 +90,14 @@ export async function proxy(request: NextRequest) {
   const nonce = crypto.randomUUID().replace(/-/g, "");
 
   // --- admin gate ---
-  const isAdminPath = pathname.startsWith("/admin") || pathname.startsWith("/api/admin");
-  const isLogin = pathname === "/admin/login" || pathname === "/api/admin/login";
+  const isAdminPath = pathname.startsWith("/admin");
+  const isLogin = pathname === "/admin/login";
 
   if (isAdminPath && !isLogin) {
     const authed = await isAdminToken(
       request.cookies.get(adminCookieName(!!process.env.APP_ORIGIN?.startsWith("https://")))?.value,
     );
     if (!authed) {
-      if (pathname.startsWith("/api/admin")) {
-        return withSecurityHeaders(
-          NextResponse.json(
-            { error: { code: "UNAUTHENTICATED", message: "Admin login required" } },
-            { status: 401 },
-          ),
-          nonce,
-          pathname,
-        );
-      }
       const url = request.nextUrl.clone();
       url.pathname = "/admin/login";
       url.search = pathname !== "/admin" ? `?next=${encodeURIComponent(pathname)}` : "";
@@ -129,5 +120,5 @@ export async function proxy(request: NextRequest) {
 
 export const config = {
   // Everything except Next's static assets and the favicon.
-  matcher: ["/((?!_next/static|_next/image|favicon.ico|fonts/).*)"],
+  matcher: ["/((?!api/|_next/static|_next/image|favicon.ico|fonts/).*)"],
 };

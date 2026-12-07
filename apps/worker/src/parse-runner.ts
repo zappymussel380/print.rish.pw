@@ -101,13 +101,15 @@ function runningAsRoot(): boolean {
  *  cgroup as the backstop. */
 const PARSE_CHILD_HEAP_MB = 1024;
 
-/** The bundled image ships dist/parse-child.js beside this module; the tsx dev
- * server runs straight from src, where the TS entry needs the tsx binary. */
+/** The image ships dist/parse-child.js beside this module and runs it with
+ * Node (the runtime the worker itself runs on in production, and the one that
+ * honours the heap ceiling below). From src — `bun src/index.ts` in
+ * development and tests — Bun runs the TS entry directly. */
 function defaultChildCommand(): string[] {
   const moduleDir = dirname(fileURLToPath(import.meta.url));
   const bundled = join(moduleDir, "parse-child.js");
   if (existsSync(bundled)) return [process.execPath, bundled];
-  return [join(moduleDir, "../node_modules/.bin/tsx"), join(moduleDir, "parse-child.ts")];
+  return [process.execPath, join(moduleDir, "parse-child.ts")];
 }
 
 async function stageParseInput(
@@ -211,8 +213,7 @@ async function runChild(
         // the value was measured. A fixed constant, not read from process.env:
         // the child's environment stays a deliberate, minimal, auditable set.
         NODE_OPTIONS: `--max-old-space-size=${PARSE_CHILD_HEAP_MB}`,
-        // Not sensitive, and Next's ProcessEnv augmentation marks it required
-        // wherever the web tsconfig typechecks these worker sources.
+        // Not sensitive; parse-child reads it for its development checks.
         NODE_ENV: process.env.NODE_ENV,
       },
       stdio: ["ignore", "pipe", "pipe"],

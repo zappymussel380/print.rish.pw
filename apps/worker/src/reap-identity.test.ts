@@ -1,4 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { vi } from "@print/shared/test-vi";
+const __actual = [
+  { ...(await import("node:fs/promises")) } as typeof import("node:fs/promises"),
+] as const;
 
 // killIdentityProcesses walks /proc and reads each task's status file. Processes
 // are free to exit mid-walk, and Linux surfaces that as either ENOENT (the entry
@@ -11,8 +15,8 @@ const fsMocks = vi.hoisted(() => ({
   readFile: vi.fn(),
 }));
 
-vi.mock("node:fs/promises", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:fs/promises")>();
+vi.mock("node:fs/promises", async () => {
+  const actual = __actual[0];
   return { ...actual, readdir: fsMocks.readdir, readFile: fsMocks.readFile };
 });
 

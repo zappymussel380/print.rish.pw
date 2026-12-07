@@ -9,7 +9,7 @@
   },
   "packageManager": "pnpm@11.12.0",
   "scripts": {
-    "dev": "pnpm --parallel --filter @print/web --filter @print/worker dev",
+    "dev": "pnpm --parallel --filter @print/web --filter @print/server --filter @print/worker dev",
     "build": "pnpm -r build",
     "test": "pnpm -r test",
     "lint": "pnpm -r lint",

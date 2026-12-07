@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { COLOUR_IDS, MATERIAL_IDS, DEFAULT_MODEL_CONFIG } from "./quote-types";
 import { modelConfigSchema } from "./quote-schema";
 import { MAX_CUSTOM_COLOURS, isCustomColourId, newCustomColourId } from "./custom-colours";
@@ -23,7 +23,7 @@ describe("normalizeCustomColours", () => {
       { id: "custom-abs-blank", name: "   ", hex: "#FFFFFF", material: "ABS" },
       "junk",
     ]);
-    expect(out).toEqual([{ ...orange, hex: "#FF6A00" }]);
+    expect(out as unknown).toEqual([{ ...orange, hex: "#FF6A00" }]);
   });
 
   it("caps the list and survives non-array input", () => {

@@ -14,19 +14,24 @@ const securityHeaders = [
 
 const nextConfig: NextConfig = {
   output: "standalone",
-  transpilePackages: ["@print/shared", "@print/db", "@print/geometry"],
+  transpilePackages: ["@print/shared", "@print/db", "@print/geometry", "@print/server"],
   poweredByHeader: false,
   experimental: {
     // three.js and react-pdf are large; keep them out of the server bundle graph
     // where possible.
     optimizePackageImports: ["lucide-react"],
-    // With a proxy configured, Next truncates request bodies at 10MB by
-    // default, breaking model uploads mid-stream. Sized to clear the 300 MiB
-    // hard file cap plus multipart framing; the upload route enforces the
-    // real per-file/session/storage limits itself.
-    // Next 16 renamed this from `middlewareClientMaxBodySize`. The old name is
-    // still honoured as an alias, but setting both is a hard config error.
+    // `pnpm dev` only: /api is rewritten to the Bun API server below, and a
+    // proxied body is truncated at 10MB by default, which would cut model
+    // uploads off mid-stream. In compose, nginx sends /api to the API server
+    // directly and Next never sees those requests.
     proxyClientMaxBodySize: "301mb",
+  },
+  // Development convenience: one origin (localhost:3000) for pages and API,
+  // as nginx provides in production.
+  async rewrites() {
+    if (process.env.NODE_ENV !== "development") return [];
+    const api = process.env.API_DEV_ORIGIN ?? "http://127.0.0.1:3001";
+    return [{ source: "/api/:path*", destination: `${api}/api/:path*` }];
   },
   async headers() {
     return [

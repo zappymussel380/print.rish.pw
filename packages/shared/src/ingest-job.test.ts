@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import {
   ingestJobDataSchema,
   ingestJobResultSchema,
@@ -19,7 +19,7 @@ const jobData = {
 describe("ingest queue contracts", () => {
   it("accepts a STEP upload job", () => {
     const stepJob = { ...jobData, originalName: "bracket.step", format: "step" };
-    expect(ingestJobDataSchema.parse(stepJob)).toEqual(stepJob);
+    expect(ingestJobDataSchema.parse(stepJob) as unknown).toEqual(stepJob);
   });
 
   it("lets the parse child receive a STEP input format", () => {
@@ -37,7 +37,7 @@ describe("ingest queue contracts", () => {
   });
 
   it("accepts only server-derived queue identities", () => {
-    expect(ingestJobDataSchema.parse(jobData)).toEqual(jobData);
+    expect(ingestJobDataSchema.parse(jobData) as unknown).toEqual(jobData);
     expect(
       ingestJobDataSchema.safeParse({ ...jobData, tmpName: "../customer.stl" }).success,
     ).toBe(false);

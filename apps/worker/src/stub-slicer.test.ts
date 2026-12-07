@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "bun:test";
+import { vi } from "@print/shared/test-vi";
 import { runStubSlice } from "./stub-slicer";
 
 describe("runStubSlice", () => {

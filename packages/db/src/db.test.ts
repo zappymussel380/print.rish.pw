@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { db, json, newId, transaction, useDatabase, closeDatabase, rawDatabase, isUniqueViolation } from "./db";
 import { Queue, Worker, STALLED_REASON, sweepJobs } from "./jobs";
 import * as kv from "./kv";

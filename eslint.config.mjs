@@ -50,6 +50,11 @@ export default tseslint.config(
     languageOptions: { globals: globals.node },
   },
   {
+    // Run by Bun (apps/server scripts, `bun ...`), not Node.
+    files: ["apps/server/scripts/**/*.mjs"],
+    languageOptions: { globals: { ...globals.node, Bun: "readonly" } },
+  },
+  {
     rules: {
       "@typescript-eslint/no-unused-vars": ["error", { args: "all", argsIgnorePattern: "^_" }],
       "no-control-regex": "error",

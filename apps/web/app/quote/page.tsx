@@ -1,9 +1,9 @@
 import type { Metadata } from "next";
 import { PageIntro } from "@/components/shell/page-intro";
 import { QuoteBuilder } from "@/components/quote/quote-builder";
-import { env } from "@/lib/env";
-import { getPrinterSpec } from "@/lib/printer";
-import { getShippingConfig } from "@/lib/shipping-settings";
+import { env } from "@print/server/lib/env";
+import { getPrinterSpec } from "@print/server/lib/printer";
+import { getShippingConfig } from "@print/server/lib/shipping-settings";
 
 export const metadata: Metadata = {
   title: "Get a quote",

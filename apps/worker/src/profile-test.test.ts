@@ -1,7 +1,8 @@
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeEach, describe, expect, it } from "bun:test";
+import { vi } from "@print/shared/test-vi";
 import { startingPreset } from "@print/shared";
 import { db } from "@print/db";
 import { insertProfile, useTestDatabase } from "@print/db/testing";

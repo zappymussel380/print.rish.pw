@@ -12,7 +12,7 @@
     // it to [], and process/Buffer/NodeJS are used across the app. Everything
     // else — react, react-dom, three, busboy, and vitest's chai/deep-eql —
     // arrives through imports, which this option does not govern.
-    "types": ["node"],
+    "types": ["node", "bun"],
     "plugins": [{ "name": "next" }],
     "paths": {
       "@/*": ["./*"]

@@ -17,8 +17,9 @@ import {
   ClearQuotationAccessFragment,
   QuotationAccessBridge,
 } from "@/components/quote/quotation-access-bridge";
-import { getQuotationAccessCookie, quotationAccessMatches } from "@/lib/quotation-access";
-import { getSiteProfile, profileWhatsappUrl } from "@/lib/site-profile";
+import { quotationAccessMatches } from "@print/server/lib/quotation-access";
+import { getQuotationAccessCookie } from "@/lib/next-cookies";
+import { getSiteProfile, profileWhatsappUrl } from "@print/server/lib/site-profile";
 
 export const metadata: Metadata = {
   title: "Quotation confirmed",

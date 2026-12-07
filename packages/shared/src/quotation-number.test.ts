@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { QUOTATION_NUMBER_RE, formatQuotationNumber, initialsFor } from "./quotation-number";
 
 describe("quotation numbers", () => {

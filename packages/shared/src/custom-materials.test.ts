@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import {
   CUSTOM_MATERIAL_NAME_MAX,
   ORCA_GENERIC_FILAMENTS,

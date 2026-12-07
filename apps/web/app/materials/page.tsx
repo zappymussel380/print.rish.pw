@@ -2,9 +2,9 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { MATERIAL_GUIDE_ROWS, listJoin, materialsPageEntries } from "@print/shared";
 import { PageIntro } from "@/components/shell/page-intro";
-import { getCatalogAvailability } from "@/lib/catalog-availability";
-import { getPricing } from "@/lib/pricing-settings";
-import { getSiteProfile } from "@/lib/site-profile";
+import { getCatalogAvailability } from "@print/server/lib/catalog-availability";
+import { getPricing } from "@print/server/lib/pricing-settings";
+import { getSiteProfile } from "@print/server/lib/site-profile";
 
 /** "PLA or PETG", "PLA, PETG or ABS". */
 function orJoin(items: readonly string[]): string {

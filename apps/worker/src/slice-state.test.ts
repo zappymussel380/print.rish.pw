@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "bun:test";
 import { db, findSlice } from "@print/db";
 import { insertSlice, useTestDatabase } from "@print/db/testing";
 import { claimSliceAttempt, failLiveSliceAttempt, updateRunningSliceAttempt } from "./slice-state.js";

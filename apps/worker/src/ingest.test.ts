@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { vi } from "@print/shared/test-vi";
 import {
   INGEST_ADMISSION_KEY,
   UPLOAD_STORAGE_RESERVATION_KEY,
@@ -11,6 +12,9 @@ import {
 } from "@print/shared";
 import { db, rawDatabase, type ActiveJob } from "@print/db";
 import { insertModel, useTestDatabase } from "@print/db/testing";
+const __actual = [
+  { ...(await import("./config.js")) } as typeof import("./config.js"),
+] as const;
 
 const TICKET = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const TMP_NAME = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
@@ -27,7 +31,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 
-vi.mock("./config.js", async () => ({
+vi.mock("./config.js", async () => ({ ...__actual[0], ...(await (async () => ({
   printerSpec: (await import("@print/shared")).DEFAULT_PRINTER_SPEC,
   config: {
     get uploadDir() {
@@ -55,12 +59,12 @@ vi.mock("./config.js", async () => ({
     },
     stepConvertTimeoutMs: 30_000,
   },
-}));
+}))()) }));
 
 const { INGEST_WORKER_OPTIONS, processIngestJob, terminalCleanup } = await import("./ingest");
 
 const REAL_PARSE_CHILD = [
-  resolve(process.cwd(), "node_modules/.bin/tsx"),
+  process.execPath,
   resolve(process.cwd(), "src/parse-child.ts"),
 ];
 
@@ -204,7 +208,7 @@ describe("ingest worker contract", () => {
       triangleCount: 12,
     });
     const createData = (await modelRows())[0]!;
-    await expect(readFile(createData.storedPath)).resolves.toEqual(contents);
+    await expect(readFile(createData.storedPath) as Promise<unknown>).resolves.toEqual(contents);
     expect(createData.fileHash).toBe(createHash("sha256").update(contents).digest("hex"));
     expect(createData.thumbPath).toMatch(/thumbs[/\\].+\.png$/);
     const thumb = await readFile(createData.thumbPath!);
@@ -229,7 +233,7 @@ describe("ingest worker contract", () => {
       "INGEST_FAILED",
     );
 
-    await expect(readFile(target)).resolves.toEqual(contents);
+    await expect(readFile(target) as Promise<unknown>).resolves.toEqual(contents);
     expect(job.updateData).toHaveBeenCalledWith(
       expect.objectContaining({
         publicFailure: expect.objectContaining({ code: "INGEST_FAILED" }),
@@ -392,7 +396,7 @@ describe("ingest worker contract", () => {
     expect(result.model).toMatchObject({ originalName: "box.stl", format: "stl" });
     const createData = (await modelRows())[0]!;
     expect(createData.sourceFormat).toBe("step");
-    await expect(readFile(createData.storedPath)).resolves.toEqual(cube);
+    await expect(readFile(createData.storedPath) as Promise<unknown>).resolves.toEqual(cube);
     const sourcePath = join(mocks.state.dir, `${createData.id}.step`);
     await expect(readFile(sourcePath)).resolves.toEqual(stepContents);
     await expect(readFile(tempPath)).rejects.toMatchObject({ code: "ENOENT" });

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import numakers from "../../../docs/numakers/catalogue-2026-09-12.json";
 import {
   FILAMENT_LINE_LABELS,
@@ -93,7 +93,7 @@ describe("MATERIAL_LINES", () => {
   it("puts every line under exactly one material", () => {
     const listed = MATERIAL_IDS.flatMap((m) => [...MATERIAL_LINES[m]]);
     expect(new Set(listed).size).toBe(listed.length);
-    expect([...listed].sort()).toEqual(Object.keys(FILAMENT_LINE_LABELS).sort());
+    expect([...listed].sort() as unknown).toEqual(Object.keys(FILAMENT_LINE_LABELS).sort());
   });
 });
 
