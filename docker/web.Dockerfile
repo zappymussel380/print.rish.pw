@@ -24,7 +24,10 @@ FROM deps AS build
 COPY packages ./packages
 COPY apps/server ./apps/server
 COPY apps/web ./apps/web
-RUN pnpm --filter @print/web build
+# The build context keeps the checkout's file modes (0600 under umask 077);
+# make everything the runner copies readable by its non-root user.
+RUN pnpm --filter @print/web build \
+    && chmod -R a+rX,go-w apps/web/public apps/web/.next
 
 # ---------- runtime base: no build/package-manager tooling ----------
 FROM base AS runtime-base
@@ -41,7 +44,7 @@ RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack 
     && chown nextjs:nextjs /data/db \
     && chmod 0700 /data/db
 COPY docker/web-entrypoint.sh /usr/local/bin/web-entrypoint.sh
-RUN chmod +x /usr/local/bin/web-entrypoint.sh
+RUN chmod 0755 /usr/local/bin/web-entrypoint.sh
 
 # ---------- public web runner: minimal standalone image ----------
 FROM runtime-base AS runner
@@ -53,7 +56,7 @@ ENV NODE_ENV=production \
 COPY --from=build /app/apps/web/.next/standalone ./
 COPY --from=build /app/apps/web/.next/static ./apps/web/.next/static
 COPY --from=build /app/apps/web/public ./apps/web/public
-COPY apps/server/scripts/validate-env.mjs /app/validate-env.mjs
+COPY --chmod=0644 apps/server/scripts/validate-env.mjs /app/validate-env.mjs
 
 
 USER nextjs
