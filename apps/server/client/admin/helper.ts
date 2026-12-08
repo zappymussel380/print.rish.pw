@@ -41,8 +41,9 @@ export function mountHelper(ed: Editor, initial: MaterialHelperSettings, catalog
     s.saving = false;
     if (!result.ok || !result.data) s.error = messageOf(result, "Saving the material helper failed.");
     else {
-      const { error: _error, ...saved } = result.data;
-      s.state = saved as MaterialHelperSettings;
+      const saved = { ...result.data };
+      delete saved.error;
+      s.state = saved;
       s.dirty = false;
       setDirty(ed.name, false);
     }
