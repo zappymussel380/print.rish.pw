@@ -29,8 +29,8 @@ importers:
         specifier: ^0.8.3
         version: 0.8.3
       nodemailer:
-        specifier: ^10.1.4
-        version: 10.2.1
+        specifier: ^10.6.3
+        version: 10.6.3
       react:
         specifier: ^19.3.1
         version: 19.3.1
@@ -319,8 +319,8 @@ packages:
   meshoptimizer@1.1.1:
     resolution: {integrity: sha512-oRFNWJRDA/WTrVj7NWvqa5HqE1t9MYDj2VaWirQCzCCrAd2GHrqR/sQezCxiWATPNlKTcRaPRHPJwIRoPBAp5g==}
 
-  nodemailer@10.2.1:
-    resolution: {integrity: sha512-ZrDNsPFoDMwefNs7sJwrYiEJ/CG4ClJWDZv05iNJsEBWa8GRDry1QJHTJxsuTAY9eDDKjX4k+q3SxslXJOao7w==}
+  nodemailer@10.6.3:
+    resolution: {integrity: sha512-Dv3Q5hYfKOhVzrs6NeJDJm29wurE9pgoVLu7u/o7yvyRQxh1TFTVMPmBtgAZA7SS3SP2nC3RcwMf7vgxlyc21g==}
     engines: {node: '>=20.0.0'}
 
   normalize-svg-path@1.1.0:
@@ -632,7 +632,7 @@ snapshots:
 
   meshoptimizer@1.1.1: {}
 
-  nodemailer@10.2.1: {}
+  nodemailer@10.6.3: {}
 
   normalize-svg-path@1.1.0:
     dependencies:
