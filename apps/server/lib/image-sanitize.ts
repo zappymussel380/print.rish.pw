@@ -1,10 +1,10 @@
 /**
- * Minimal JPEG/PNG sanitiser for admin-uploaded showcase photos.
+ * Minimal JPEG/PNG/WebP sanitiser for admin-uploaded showcase photos.
  *
  * There is no sharp/jimp in this project and a native image dependency is not
  * worth adding for a handful of gallery photos, so this does not re-encode or
- * resize. What it does do is refuse anything that is not really a JPEG or PNG,
- * and strip the metadata containers — a phone photo carries EXIF with GPS
+ * resize. What it does do is refuse anything that is not really a JPEG, PNG or
+ * still WebP, and strip the metadata containers — a phone photo carries EXIF with GPS
  * coordinates, and publishing that on the homepage would leak where the
  * workshop is.
  *
@@ -13,7 +13,7 @@
  * partially copied.
  */
 
-export type ImageKind = "jpg" | "png";
+export type ImageKind = "jpg" | "png" | "webp";
 
 export interface SanitizedImage {
   kind: ImageKind;
@@ -42,7 +42,10 @@ export function sanitizeImage(input: Buffer): SanitizedImage {
   if (input.length >= 8 && input.subarray(0, 8).equals(PNG_MAGIC)) {
     return { kind: "png", bytes: stripPng(input) };
   }
-  throw new ImageRejected("Only JPEG and PNG photos are accepted");
+  if (input.length >= 12 && input.toString("latin1", 0, 4) === "RIFF" && input.toString("latin1", 8, 12) === "WEBP") {
+    return { kind: "webp", bytes: stripWebp(input) };
+  }
+  throw new ImageRejected("Only JPEG, PNG and WebP photos are accepted");
 }
 
 /** Copy a JPEG marker by marker, dropping every APPn and COM segment. */
@@ -120,4 +123,56 @@ function stripPng(input: Buffer): Buffer {
     }
   }
   throw new ImageRejected("Truncated PNG");
+}
+
+/** WebP chunks kept: the bitstream (lossy VP8 or lossless VP8L), its alpha
+ *  plane, the extended header, and the colour profile. EXIF, XMP and any
+ *  unknown chunk are dropped; animation is refused (a showcase is stills). */
+const WEBP_KEEP = new Set(["VP8 ", "VP8L", "VP8X", "ALPH", "ICCP"]);
+const VP8X_ANIMATION = 0x02;
+const VP8X_XMP = 0x04;
+const VP8X_EXIF = 0x08;
+
+/** Copy a WebP chunk by chunk, keeping only what renders the still image. */
+function stripWebp(input: Buffer): Buffer {
+  const declared = input.readUInt32LE(4) + 8;
+  if (declared > input.length) throw new ImageRejected("Truncated WebP");
+  const chunks: Buffer[] = [];
+  let i = 12;
+  let sawBitstream = false;
+
+  while (i < declared) {
+    if (i + 8 > declared) throw new ImageRejected("Truncated WebP chunk");
+    const type = input.toString("latin1", i, i + 4);
+    const length = input.readUInt32LE(i + 4);
+    const end = i + 8 + length + (length & 1); // chunks are padded to even size
+    if (i + 8 + length > declared) throw new ImageRejected("Truncated WebP chunk");
+
+    if (type === "ANIM" || type === "ANMF") throw new ImageRejected("Animated WebP is not accepted");
+    if (type === "VP8 " || type === "VP8L") {
+      if (sawBitstream) throw new ImageRejected("Malformed WebP");
+      sawBitstream = true;
+    }
+    if (WEBP_KEEP.has(type)) {
+      // Re-emit with its pad byte even if the source left the last one off.
+      const chunk = Buffer.concat([input.subarray(i, i + 8 + length), Buffer.alloc(length & 1)]);
+      if (type === "VP8X") {
+        if (length < 10) throw new ImageRejected("Malformed WebP header");
+        const flags = chunk[8]!;
+        if (flags & VP8X_ANIMATION) throw new ImageRejected("Animated WebP is not accepted");
+        // The metadata those flags announce is dropped, so drop the flags too.
+        chunk[8] = flags & ~(VP8X_EXIF | VP8X_XMP);
+      }
+      chunks.push(chunk);
+    }
+    i = end;
+  }
+  if (!sawBitstream) throw new ImageRejected("Malformed WebP");
+
+  const body = Buffer.concat(chunks);
+  const header = Buffer.alloc(12);
+  header.write("RIFF", 0, "latin1");
+  header.writeUInt32LE(body.length + 4, 4);
+  header.write("WEBP", 8, "latin1");
+  return Buffer.concat([header, body]);
 }

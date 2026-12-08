@@ -4,6 +4,7 @@
  * a page from ../pages. Both get the same security headers.
  */
 import { ADMIN_AUDIENCE, TOKEN_ISSUER, adminCookieName } from "@print/shared/session-constants";
+import { compressResponse } from "../lib/compress";
 import { verifyJwt } from "../lib/jwt";
 import { logger, safeErrorMessage } from "../lib/logger";
 import { parseCookieHeader, withRequestContext } from "./context";
@@ -155,7 +156,12 @@ async function handlePage(request: Request, pathname: string): Promise<Response>
   }
 }
 
+/** Every request: dispatch, then compress text bodies for the client. */
 export async function handle(request: Request): Promise<Response> {
+  return compressResponse(request, await dispatch(request));
+}
+
+async function dispatch(request: Request): Promise<Response> {
   const url = new URL(request.url);
   const pathname = url.pathname;
   const respond = (response: Response) => withSecurityHeaders(response, pathname);

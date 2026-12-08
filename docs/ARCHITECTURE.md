@@ -26,7 +26,10 @@ share a pnpm workspace:
     ordinary page loads, animated by cross-document view transitions.
   - **Assets** (`/assets/`): `client/*.ts` is bundled by `Bun.build` in
     memory when the server starts (no build step, content-hashed URLs cached
-    as immutable); `public/` is served as is with a `?v=` hash. No inline
+    as immutable); `public/` is served with a `?v=` hash, the stylesheet
+    minified by `Bun.build` in production. Every text asset is compressed
+    once at startup as zstd, br and gzip; pages and JSON responses of 1 KB
+    or more are compressed per request (`lib/compress.ts`), zstd first. No inline
     script runs on these pages, so their CSP is plain `script-src 'self'`.
 - **worker** (`apps/worker`) — queue consumers that inspect uploads, run
   OrcaSlicer, render thumbnails, and perform the daily retention sweep. It has

@@ -37,7 +37,7 @@ export function mountShowcase(ed: Editor, prints: RecentPrint[], materialNames: 
     render();
   };
 
-  const input = h("input", { type: "file", accept: "image/jpeg,image/png", multiple: true, class: "sr-only", id: "showcase-photo", "aria-label": "Showcase photos" });
+  const input = h("input", { type: "file", accept: "image/jpeg,image/png,image/webp", multiple: true, class: "sr-only", id: "showcase-photo", "aria-label": "Showcase photos" });
   const zoneTitle = h("p", { class: "zone-title" });
   const zoneIcon = h("span", { class: "zone-icon" });
   // Click- and keyboard-operable, so dragging is an addition, not the only way in.
@@ -46,7 +46,7 @@ export function mountShowcase(ed: Editor, prints: RecentPrint[], materialNames: 
     { class: "photo-zone", role: "button", tabindex: 0, "aria-label": "Add showcase photos" },
     zoneIcon,
     zoneTitle,
-    h("p", { class: "hint hint-faint" }, `JPEG or PNG, up to ${MAX_PHOTO_MB} MB each. Several at once is fine. Photos are resized for the web, and location and camera data are stripped on upload.`),
+    h("p", { class: "hint hint-faint" }, `JPEG, PNG or WebP, up to ${MAX_PHOTO_MB} MB each. Several at once is fine. Photos are resized and saved as WebP, and location and camera data are stripped on upload.`),
   );
   const list = h("div", { class: "stack-4" });
   ed.body.replaceChildren(input, zone, list);

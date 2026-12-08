@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { KEEP_PNG_UNDER_BYTES, SHOWCASE_MAX_EDGE_PX, fitWithin, needsReencode } from "@/client/admin/shrink-photo";
+import { fitWithin, renamed } from "@/client/admin/shrink-photo";
 
 describe("fitWithin", () => {
   it("scales a portrait phone photo to the max edge, keeping the aspect ratio", () => {
@@ -20,17 +20,11 @@ describe("fitWithin", () => {
   });
 });
 
-describe("needsReencode", () => {
-  it("always re-encodes JPEGs, so the camera's rotation is baked in", () => {
-    expect(needsReencode("image/jpeg", 50_000, 800, 600)).toBe(true);
-  });
-
-  it("keeps a small PNG that already fits (transparency survives)", () => {
-    expect(needsReencode("image/png", 200_000, 1200, 900)).toBe(false);
-  });
-
-  it("re-encodes a PNG that is too big in bytes or pixels", () => {
-    expect(needsReencode("image/png", KEEP_PNG_UNDER_BYTES + 1, 1200, 900)).toBe(true);
-    expect(needsReencode("image/png", 200_000, SHOWCASE_MAX_EDGE_PX + 1, 900)).toBe(true);
+describe("renamed", () => {
+  it("swaps the extension for the encoded format", () => {
+    expect(renamed("IMG_2041.JPG", "webp")).toBe("IMG_2041.webp");
+    expect(renamed("benchy.final.png", "jpg")).toBe("benchy.final.jpg");
+    expect(renamed("noext", "webp")).toBe("noext.webp");
+    expect(renamed(".png", "webp")).toBe("photo.webp");
   });
 });

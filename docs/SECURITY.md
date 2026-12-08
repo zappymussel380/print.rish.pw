@@ -106,6 +106,14 @@ guarantee; CI and update automation are the ongoing controls.
   attributes the admin editors set). Script execution is `script-src 'self'`
   with no inline script, but removing `style-src 'unsafe-inline'` would
   further reduce style-injection impact.
+- Responses are compressed (zstd/br/gzip) by the server, HTML included, as
+  the edge already gzipped HTML before. Compression of a page that reflects
+  attacker input next to a secret is the BREACH pattern; no page embeds a
+  CSRF token or other secret beside reflected input (state changes rely on
+  Origin checks and SameSite cookies), and that should stay true.
+- Showcase photos are re-encoded to WebP in the admin's browser and the
+  server re-parses JPEG/PNG/WebP structurally, dropping EXIF/XMP/text
+  chunks and refusing animated WebP; it never decodes pixels.
 - An administrator may download a hostile but valid model. Treat downloads as
   untrusted and inspect/open them only in patched, isolated desktop software.
 - Encryption at rest protects powered-off media, not a compromised running
