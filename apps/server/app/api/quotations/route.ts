@@ -1,6 +1,6 @@
 import { writeFile } from "node:fs/promises";
 import { z } from "zod";
-import { findSessionModel, findSliceByKey, json, modelNotQuoted, newId, transaction, db, type Quotation } from "@print/db";
+import { all, findSessionModel, findSliceByKey, insert, insertReturning, json, modelNotQuoted, newId, run, sql, transaction, type Quotation, type SliceResult, type UploadedModel } from "@print/db";
 import {
   ACCENTS,
   assertConfigAvailable,
@@ -266,30 +266,20 @@ async function postQuotation(request: Request) {
   const { quotationPrefix } = await getSiteProfile();
   let created: Quotation;
   try {
-    created = await transaction(async (tx) => {
+    created = transaction(() => {
       // Claim every model in the same transaction as the quotation. This
       // conditional update is the concurrent replay boundary: only one request
       // can transition all rows to submitted.
-      const claimed = await tx
-        .updateTable("UploadedModel")
-        .set({ submittedAt: new Date() })
-        .where(
-          "id",
-          "in",
-          entries.map((entry) => entry.modelId),
-        )
-        .where("sessionId", "=", sessionId)
-        .where("submittedAt", "is", null)
-        .where(modelNotQuoted)
-        .executeTakeFirst();
-      if (Number(claimed.numUpdatedRows) !== entries.length) throw new CheckoutConflictError();
+      const claimed = run(sql`
+        UPDATE "UploadedModel" SET "submittedAt" = ${new Date()}
+        WHERE "id" IN ${sql.in(entries.map((entry) => entry.modelId))}
+          AND "sessionId" = ${sessionId} AND "submittedAt" IS NULL AND ${modelNotQuoted}`);
+      if (claimed.changes !== entries.length) throw new CheckoutConflictError();
 
-      const number = await nextQuotationNumber(tx, quotationPrefix);
+      const number = nextQuotationNumber(quotationPrefix);
       const quotationId = newId();
       const now = new Date();
-      const quotation = await tx
-        .insertInto("Quotation")
-        .values({
+      const quotation = insertReturning<Quotation>("Quotation", {
           id: quotationId,
           number,
           accessToken: access.verifier,
@@ -321,15 +311,10 @@ async function postQuotation(request: Request) {
             roundOffPaise,
             generatedAt: new Date().toISOString(),
           }),
-        })
-        .returningAll()
-        .executeTakeFirstOrThrow();
-      await tx
-        .insertInto("QuotationItem")
-        .values(
-          breakdown.lines.map((line, i) => {
+      });
+      breakdown.lines.forEach((line, i) => {
             const e = entries[i]!;
-            return {
+            insert("QuotationItem", {
               id: newId(),
               quotationId,
               modelId: e.modelId,
@@ -348,14 +333,9 @@ async function postQuotation(request: Request) {
                 electricityPaise: line.electricityPaise,
                 maintenancePaise: line.maintenancePaise,
                 subtotalPaise: line.subtotalPaise,
-            };
-          }),
-        )
-        .execute();
-      await tx
-        .insertInto("StatusHistory")
-        .values({ id: newId(), quotationId, toStatus: "PENDING", note: "Quotation submitted", createdAt: now })
-        .execute();
+            });
+      });
+      insert("StatusHistory", { id: newId(), quotationId, toStatus: "PENDING", note: "Quotation submitted", createdAt: now });
       return quotation;
     });
   } catch (err) {
@@ -375,24 +355,8 @@ async function postQuotation(request: Request) {
     await ensureStorageDirs();
     // Annexure pages need geometry + slicer detail beyond what `entries`
     // retained; a missing row or thumbnail degrades that page, never the PDF.
-    const modelRows = await db()
-      .selectFrom("UploadedModel")
-      .selectAll()
-      .where(
-        "id",
-        "in",
-        entries.map((e) => e.modelId),
-      )
-      .execute();
-    const sliceRows = await db()
-      .selectFrom("SliceResult")
-      .selectAll()
-      .where(
-        "id",
-        "in",
-        entries.map((e) => e.sliceResultId),
-      )
-      .execute();
+    const modelRows = all<UploadedModel>(sql`SELECT * FROM "UploadedModel" WHERE "id" IN ${sql.in(entries.map((e) => e.modelId))}`);
+    const sliceRows = all<SliceResult>(sql`SELECT * FROM "SliceResult" WHERE "id" IN ${sql.in(entries.map((e) => e.sliceResultId))}`);
     const modelsById = new Map(modelRows.map((m) => [m.id, m]));
     const slicesById = new Map(sliceRows.map((r) => [r.id, r]));
     const annexures = (
@@ -476,11 +440,7 @@ async function postQuotation(request: Request) {
         }
         await writeFile(path, pdf, { flag: "wx", mode: 0o600 });
         try {
-          await db()
-            .updateTable("Quotation")
-            .set({ pdfPath: path, updatedAt: new Date() })
-            .where("id", "=", created.id)
-            .execute();
+          run(sql`UPDATE "Quotation" SET "pdfPath" = ${path}, "updatedAt" = ${new Date()} WHERE "id" = ${created.id}`);
         } catch (err) {
           await removeQuietly(path).catch(() => {});
           throw err;

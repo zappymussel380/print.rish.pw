@@ -1,4 +1,4 @@
-import { db, modelNotQuoted } from "@print/db";
+import { all, get, modelNotQuoted, run, sql, type UploadedModel } from "@print/db";
 import { fitsBed, modelConfigSchema, type ModelConfig } from "@print/shared";
 import { getPrinterProfile } from "@/lib/printer";
 import { guardMutation, readJsonBody } from "@/lib/api-util";
@@ -73,36 +73,20 @@ export async function GET(request: Request) {
   if (!sessionId) return Response.json(includeModels ? { count: 0, models: [] } : { count: 0 });
 
   if (includeModels) {
-    const models = await db()
-      .selectFrom("UploadedModel")
-      .select([
-        "id",
-        "originalName",
-        "format",
-        "sizeBytes",
-        "bboxXMm",
-        "bboxYMm",
-        "bboxZMm",
-        "volumeCm3",
-        "partCount",
-        "defaultConfig",
-        "sourceConfig",
-        "lockedConfig",
-      ])
-      .where("sessionId", "=", sessionId)
-      .where(modelNotQuoted)
-      .orderBy("createdAt", "asc")
-      .execute();
+    const models = all<
+      Pick<
+        UploadedModel,
+        "id" | "originalName" | "format" | "sizeBytes" | "bboxXMm" | "bboxYMm" | "bboxZMm" | "volumeCm3" | "partCount" | "defaultConfig" | "sourceConfig" | "lockedConfig"
+      >
+    >(sql`
+      SELECT "id", "originalName", "format", "sizeBytes", "bboxXMm", "bboxYMm", "bboxZMm", "volumeCm3", "partCount",
+             "defaultConfig", "sourceConfig", "lockedConfig"
+      FROM "UploadedModel" WHERE "sessionId" = ${sessionId} AND ${modelNotQuoted} ORDER BY "createdAt" ASC`);
     const { bedMm } = await getPrinterProfile();
     return Response.json({ count: models.length, models: models.map((m) => serializeModel(m, bedMm)) });
   }
 
-  const { n } = await db()
-    .selectFrom("UploadedModel")
-    .select((eb) => eb.fn.countAll<number>().as("n"))
-    .where("sessionId", "=", sessionId)
-    .where(modelNotQuoted)
-    .executeTakeFirstOrThrow();
+  const n = get<{ n: number }>(sql`SELECT count(*) AS "n" FROM "UploadedModel" WHERE "sessionId" = ${sessionId} AND ${modelNotQuoted}`)?.n ?? 0;
   return Response.json({ count: Number(n) });
 }
 
@@ -134,13 +118,10 @@ export async function DELETE(request: Request) {
     if (Array.isArray(body?.keep)) keep = body.keep.filter((x): x is string => typeof x === "string");
   }
 
-  let staleQuery = db()
-    .selectFrom("UploadedModel")
-    .select(["id", "format"])
-    .where("sessionId", "=", sessionId)
-    .where(modelNotQuoted);
-  if (keep.length) staleQuery = staleQuery.where("id", "not in", keep);
-  const stale = await staleQuery.execute();
+  const stale = all<{ id: string; format: string }>(
+    sql`SELECT "id", "format" FROM "UploadedModel" WHERE "sessionId" = ${sessionId} AND ${modelNotQuoted}
+        ${keep.length ? sql`AND "id" NOT IN ${sql.in(keep)}` : sql.empty}`,
+  );
 
   let cleared = 0;
   for (const model of stale) {
@@ -150,12 +131,8 @@ export async function DELETE(request: Request) {
     // deleted and we leave its files on disk. Only once we own the deletion do
     // we unlink the artefacts — never before, so a live quotation can't lose
     // its files.
-    const deleted = await db()
-      .deleteFrom("UploadedModel")
-      .where("id", "=", model.id)
-      .where(modelNotQuoted)
-      .executeTakeFirst();
-    if (Number(deleted.numDeletedRows) === 0) continue;
+    const deleted = run(sql`DELETE FROM "UploadedModel" WHERE "id" = ${model.id} AND ${modelNotQuoted}`);
+    if (deleted.changes === 0) continue;
     await removeQuietly(modelPath(model.id, model.format));
     await removeQuietly(thumbPath(model.id));
     cleared += 1;

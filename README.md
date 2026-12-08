@@ -29,7 +29,7 @@ options, updates and rollback.
 | API + every page | Bun (`Bun.serve`), server-rendered HTML, hand-written CSS, vanilla TS modules bundled by `Bun.build` |
 | 3D preview | three.js (lazy-loaded chunk, client-only) |
 | Slicing worker | OrcaSlicer headless, consuming a SQLite-backed job queue |
-| Data, queue, cache, rate limits | SQLite (one file, WAL) via Kysely |
+| Data, queue, cache, rate limits | SQLite (one file, WAL), plain SQL |
 | PDF | @react-pdf/renderer |
 | Deploy | Docker Compose (proxy · api · worker, plus a one-shot migrate) |
 
@@ -40,7 +40,7 @@ print/
 ├── apps/server/     Bun server: API routes, pages (public, quote, admin), client modules
 ├── apps/worker/     queue worker: OrcaSlicer runner, thumbnails, retention
 ├── packages/
-│   ├── db/          SQLite schema/migrations, Kysely queries, job queue, kv
+│   ├── db/          SQLite schema/migrations, SQL helpers, job queue, kv
 │   ├── shared/      catalog, pricing engine, zod schemas, helpers
 │   └── geometry/    STL/3MF/OBJ/AMF parser (bbox, volume, triangle soup)
 ├── docker/          Dockerfiles + nginx proxy config

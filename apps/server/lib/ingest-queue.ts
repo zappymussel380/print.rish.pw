@@ -20,15 +20,15 @@ export async function reserveIngestAdmission(
   queue: Queue<IngestJobData, IngestJobResult>,
   ticket: string,
 ): Promise<IngestAdmission | null> {
-  const position = await transaction(async () => {
+  const position = await transaction(() => {
     const now = Date.now();
     const expiresAt = now + INGEST_ADMISSION_TTL_SECONDS * 1000;
     // Marker score = its expiry instant.
-    await kv.zRemUpTo(INGEST_ADMISSION_KEY, now, now);
-    if (await kv.zHas(INGEST_ADMISSION_KEY, ticket, now)) return -2;
-    const count = (await kv.zCard(INGEST_ADMISSION_KEY, now)) + (await queue.count(["waiting", "active"]));
+    kv.zRemUpTo(INGEST_ADMISSION_KEY, now, now);
+    if (kv.zHas(INGEST_ADMISSION_KEY, ticket, now)) return -2;
+    const count = (kv.zCard(INGEST_ADMISSION_KEY, now)) + (queue.count(["waiting", "active"]));
     if (count >= INGEST_MAX_WAITING) return -1;
-    await kv.zAdd(INGEST_ADMISSION_KEY, ticket, expiresAt, (INGEST_ADMISSION_TTL_SECONDS + 60) * 1000);
+    kv.zAdd(INGEST_ADMISSION_KEY, ticket, expiresAt, (INGEST_ADMISSION_TTL_SECONDS + 60) * 1000);
     return count;
   });
   if (position === -1) return null;
@@ -41,7 +41,7 @@ export async function reserveIngestAdmission(
 /** Release only a producer-owned marker. Worker terminal cleanup uses the same
  * shared key after ownership has transferred. */
 export async function releaseIngestAdmission(ticket: string): Promise<void> {
-  await kv.zRem(INGEST_ADMISSION_KEY, ticket);
+  kv.zRem(INGEST_ADMISSION_KEY, ticket);
 }
 
 /** Count of active/waiting jobs ahead of `ticket`, or null when it is neither. */

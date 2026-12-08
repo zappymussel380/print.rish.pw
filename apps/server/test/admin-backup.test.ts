@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { vi } from "@print/shared/test-vi";
-import { db, getSetting, putSetting } from "@print/db";
+import { getSetting, putSetting, run, sql } from "@print/db";
 import { insertProfile, settingKeys, settingsSnapshot, useTestDatabase } from "@print/db/testing";
 const __actual = [
   { ...(await import("@/lib/api-util")) } as typeof import("@/lib/api-util"),
@@ -111,8 +111,8 @@ describe("restore", () => {
     await seedShop();
     const backup = await download();
     const before = await settingKeys();
-    await db().deleteFrom("AppSetting").execute();
-    await db().deleteFrom("SlicerProfileUpload").execute();
+    run(sql`DELETE FROM "AppSetting"`);
+    run(sql`DELETE FROM "SlicerProfileUpload"`);
 
     const { status, json } = await restore(backup);
     expect(status).toBe(200);
@@ -158,7 +158,7 @@ describe("restore", () => {
     await seedShop();
     const backup = await download();
     const sealed = ((await getSetting("shipping")) as { passwordSealed: string }).passwordSealed;
-    await db().deleteFrom("SlicerProfileUpload").execute();
+    run(sql`DELETE FROM "SlicerProfileUpload"`);
 
     const { json } = await restore(backup);
     expect(((await getSetting("shipping")) as { passwordSealed: string }).passwordSealed).toBe(sealed);
@@ -182,7 +182,7 @@ describe("restore", () => {
   it("never switches off shipping that works from the environment", async () => {
     await seedShop();
     const backup = await download();
-    await db().deleteFrom("AppSetting").execute();
+    run(sql`DELETE FROM "AppSetting"`);
     vi.stubEnv("SHIPROCKET_EMAIL", "env@shop.test");
     vi.stubEnv("SHIPROCKET_PASSWORD", "env-pw");
 

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { unzipSync } from "fflate";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { vi } from "@print/shared/test-vi";
-import { db } from "@print/db";
+import { run, sql } from "@print/db";
 import { insertItem, insertModel, insertQuotation, useTestDatabase } from "@print/db/testing";
 const __actual = [
   { ...(await import("@/lib/storage")) } as typeof import("@/lib/storage"),
@@ -84,8 +84,8 @@ interface FakeQuotation {
 
 /** Make `q` the only quotation in the database, with its models and items. */
 async function setQuotation(q: FakeQuotation) {
-  await db().deleteFrom("Quotation").execute();
-  await db().deleteFrom("UploadedModel").execute();
+  run(sql`DELETE FROM "Quotation"`);
+  run(sql`DELETE FROM "UploadedModel"`);
   await insertQuotation({ id: q.id, number: q.number });
   for (const { model } of q.items) {
     await insertModel({ ...model, storedPath: model.storedPath ?? "" });
@@ -259,7 +259,7 @@ describe("admin quotation ZIP download", () => {
   });
 
   it("returns a uniform 404 for an unknown quotation", async () => {
-    await db().deleteFrom("Quotation").execute();
+    run(sql`DELETE FROM "Quotation"`);
 
     const response = await GET(request(), ctx);
 

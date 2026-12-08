@@ -5,10 +5,10 @@ by the api and worker containers on the same host. There is no database server,
 and no Redis: the job queue and the short-lived keys (rate limits, locks,
 storage reservations, caches, the worker heartbeat) are tables in the same file.
 
-Code reaches it through `@print/db` (`packages/db`): [Kysely](https://kysely.dev)
-for typed queries over Bun's built-in `bun:sqlite` (the API server, migrations,
-tests) or Node 24's `node:sqlite` (the worker bundle),
-with the table types hand-written in
+Code reaches it through `@print/db` (`packages/db`): plain SQL over Bun's
+built-in `bun:sqlite` (the API server, migrations, tests) or Node 24's
+`node:sqlite` (the worker bundle), with no query builder or ORM. The row types
+are hand-written in
 [`packages/db/src/schema.ts`](../packages/db/src/schema.ts) and the schema in
 [`packages/db/migrations/`](../packages/db/migrations/).
 
@@ -76,11 +76,36 @@ server image's `migrate` target: Bun running `packages/db/src/cli.ts` over the
 `.sql` files, no network) runs first, and api and worker start only after
 it exits successfully.
 
+## Queries
+
+Queries are `sql` tagged templates run with `all`, `get` or `run`
+([`packages/db/src/db.ts`](../packages/db/src/db.ts)):
+
+```ts
+const rows = all<UploadedModel>(sql`
+  SELECT * FROM "UploadedModel"
+  WHERE "sessionId" = ${sessionId} AND ${modelNotQuoted}
+  ORDER BY "createdAt"`);
+```
+
+- every `${value}` becomes a bound `?` parameter, never SQL text; a nested
+  `sql` fragment is spliced in, which is how optional clauses are built
+  (`${cond ? sql`AND …` : sql.empty}`);
+- `sql.in(list)` is an `IN` list (an empty list matches nothing), `sql.set(obj)`
+  an `UPDATE … SET` list, `sql.id(name)` a checked, quoted identifier;
+- `insert(table, row, conflict?)` and `insertReturning` write one row, leaving
+  out `undefined` keys so column defaults apply;
+- `run()` returns `{ changes }`, which the guarded statements check.
+
+Both drivers are synchronous, and so is this API.
+
 ## Concurrency
 
 Every write transaction is `BEGIN IMMEDIATE`, so two writers queue on SQLite's
 lock (with a 5 s busy timeout) instead of failing on upgrade. Nested
-`transaction()` calls join the outer one. Rules that Postgres enforced with row
+`transaction()` calls join the outer one. A transaction body is synchronous
+(an async one throws): with no `await` inside, nothing else in the process can
+run on the connection mid-transaction. Rules that Postgres enforced with row
 locks or role grants are written as guarded statements and tested as such: for
 example, a model is deleted only `WHERE NOT EXISTS` a quotation item that
 references it (`modelNotQuoted`), and a quotation status changes only if it is

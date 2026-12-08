@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "bun:test";
 import { vi } from "@print/shared/test-vi";
-import { db, findSlice } from "@print/db";
+import { findSlice, get, sql, type Quotation } from "@print/db";
 import { insertModel, insertSlice, useTestDatabase } from "@print/db/testing";
 const __actual = [
   { ...(await import("@print/db")) } as typeof import("@print/db"),
@@ -81,7 +81,7 @@ vi.mock("@/lib/session", async () => ({ ...__actual[7], ...(await (() => ({
 }))()) }));
 
 vi.mock("@/lib/quotation-number", async () => ({ ...__actual[8], ...(await (() => ({
-  nextQuotationNumber: vi.fn(async () => "RSP-2026-0001"),
+  nextQuotationNumber: vi.fn(() => "RSP-2026-0001"),
 }))()) }));
 
 vi.mock("@/lib/quotation-access", async () => ({ ...__actual[9], ...(await (() => ({
@@ -112,7 +112,7 @@ const { POST } = await import("@/app/api/quotations/route");
 const MODEL_ID = "11111111-1111-4111-8111-111111111111";
 const SLICE_ID = "22222222-2222-4222-8222-222222222222";
 const quotationRow = async () => {
-  const row = await db().selectFrom("Quotation").selectAll().executeTakeFirstOrThrow();
+  const row = get<Quotation>(sql`SELECT * FROM "Quotation"`)!;
   return { ...row, pricingSnapshot: row.pricingSnapshot as any };
 };
 

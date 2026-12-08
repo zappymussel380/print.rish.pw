@@ -1,5 +1,5 @@
 import { cache } from "react";
-import { db, getSettingRow, putSetting } from "@print/db";
+import { get, getSettingRow, putSetting, sql } from "@print/db";
 import { normalizeRetention, toRetentionPolicy, type RetentionPolicy, type RetentionSettings } from "@print/shared";
 import { env } from "./env";
 
@@ -53,33 +53,18 @@ const FINISHED = ["COMPLETED", "DELIVERED", "CANCELLED"] as const;
  *  whose every quotation finished more than `days` ago). */
 export async function purgePreview(days: number): Promise<{ uploads: number; finishedFiles: number }> {
   const cutoff = new Date(Date.now() - days * 86_400_000);
-  const uploads = await db()
-    .selectFrom("UploadedModel as m")
-    .select((eb) => eb.fn.countAll<number>().as("n"))
-    .where("m.createdAt", "<", cutoff)
-    .where(({ not, exists, selectFrom }) =>
-      not(exists(selectFrom("QuotationItem as i").select("i.id").whereRef("i.modelId", "=", "m.id"))),
-    )
-    .executeTakeFirstOrThrow();
+  const uploads = get<{ n: number }>(sql`
+    SELECT count(*) AS "n" FROM "UploadedModel" AS m
+    WHERE m."createdAt" < ${cutoff}
+      AND NOT EXISTS (SELECT 1 FROM "QuotationItem" AS i WHERE i."modelId" = m."id")`);
   // Quoted at least once, and every quotation it is on finished before the cutoff.
-  const finishedFiles = await db()
-    .selectFrom("UploadedModel as m")
-    .select((eb) => eb.fn.countAll<number>().as("n"))
-    .where("m.storedPath", "!=", "")
-    .where(({ exists, selectFrom }) => exists(selectFrom("QuotationItem as i").select("i.id").whereRef("i.modelId", "=", "m.id")))
-    .where(({ not, exists, selectFrom }) =>
-      not(
-        exists(
-          selectFrom("QuotationItem as i")
-            .innerJoin("Quotation as q", "q.id", "i.quotationId")
-            .select("i.id")
-            .whereRef("i.modelId", "=", "m.id")
-            .where((inner) =>
-              inner.or([inner("q.status", "not in", [...FINISHED]), inner("q.updatedAt", ">=", cutoff)]),
-            ),
-        ),
-      ),
-    )
-    .executeTakeFirstOrThrow();
-  return { uploads: Number(uploads.n), finishedFiles: Number(finishedFiles.n) };
+  const finishedFiles = get<{ n: number }>(sql`
+    SELECT count(*) AS "n" FROM "UploadedModel" AS m
+    WHERE m."storedPath" != ''
+      AND EXISTS (SELECT 1 FROM "QuotationItem" AS i WHERE i."modelId" = m."id")
+      AND NOT EXISTS (
+        SELECT 1 FROM "QuotationItem" AS i JOIN "Quotation" AS q ON q."id" = i."quotationId"
+        WHERE i."modelId" = m."id" AND (q."status" NOT IN ${sql.in([...FINISHED])} OR q."updatedAt" >= ${cutoff})
+      )`);
+  return { uploads: Number(uploads?.n ?? 0), finishedFiles: Number(finishedFiles?.n ?? 0) };
 }

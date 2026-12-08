@@ -1,30 +1,23 @@
-import { db, json } from "./db";
+import { all, get, insert, json, sql } from "./db";
 import type { JsonValue } from "./schema";
 
 /** Stored value of an AppSetting row, or null when the key was never saved. */
-export async function getSetting(key: string): Promise<JsonValue | null> {
-  const row = await db().selectFrom("AppSetting").select("value").where("key", "=", key).executeTakeFirst();
-  return row ? row.value : null;
+export function getSetting(key: string): JsonValue | null {
+  return get<{ value: JsonValue }>(sql`SELECT "value" FROM "AppSetting" WHERE "key" = ${key}`)?.value ?? null;
 }
 
 /** Several settings at once (backup export). */
-export async function getSettings(keys: readonly string[]): Promise<{ key: string; value: JsonValue }[]> {
+export function getSettings(keys: readonly string[]): { key: string; value: JsonValue }[] {
   if (keys.length === 0) return [];
-  return db().selectFrom("AppSetting").select(["key", "value"]).where("key", "in", keys).execute();
+  return all(sql`SELECT "key", "value" FROM "AppSetting" WHERE "key" IN ${sql.in(keys)}`);
 }
 
 /** Insert or replace a setting (Prisma's appSetting.upsert). */
-export async function putSetting(key: string, value: unknown): Promise<void> {
-  const now = new Date();
-  await db()
-    .insertInto("AppSetting")
-    .values({ key, value: json(value), updatedAt: now })
-    .onConflict((oc) => oc.column("key").doUpdateSet({ value: json(value), updatedAt: now }))
-    .execute();
+export function putSetting(key: string, value: unknown): void {
+  insert("AppSetting", { key, value: json(value), updatedAt: new Date() }, sql`ON CONFLICT ("key") DO UPDATE SET "value" = excluded."value", "updatedAt" = excluded."updatedAt"`);
 }
 
 /** The AppSetting row (Prisma's findUnique shape), or null. */
-export async function getSettingRow(key: string): Promise<{ key: string; value: JsonValue; updatedAt: Date } | null> {
-  const row = await db().selectFrom("AppSetting").selectAll().where("key", "=", key).executeTakeFirst();
-  return row ?? null;
+export function getSettingRow(key: string): { key: string; value: JsonValue; updatedAt: Date } | null {
+  return get<{ key: string; value: JsonValue; updatedAt: Date }>(sql`SELECT * FROM "AppSetting" WHERE "key" = ${key}`) ?? null;
 }

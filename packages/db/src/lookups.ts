@@ -1,46 +1,32 @@
 /** Single-row lookups used across routes. All return null (not undefined) when
  *  the row is missing, like Prisma's findUnique/findFirst did. */
-import { db, sql } from "./db";
+import { all, get, sql } from "./db";
 import type { Quotation, QuotationItem, SliceResult, UploadedModel } from "./schema";
 
-export async function findModel(id: string): Promise<UploadedModel | null> {
-  return (await db().selectFrom("UploadedModel").selectAll().where("id", "=", id).executeTakeFirst()) ?? null;
+export function findModel(id: string): UploadedModel | null {
+  return get<UploadedModel>(sql`SELECT * FROM "UploadedModel" WHERE "id" = ${id}`) ?? null;
 }
 
 /** A model only if it belongs to `sessionId`. */
-export async function findSessionModel(id: string, sessionId: string): Promise<UploadedModel | null> {
-  return (
-    (await db()
-      .selectFrom("UploadedModel")
-      .selectAll()
-      .where("id", "=", id)
-      .where("sessionId", "=", sessionId)
-      .executeTakeFirst()) ?? null
-  );
+export function findSessionModel(id: string, sessionId: string): UploadedModel | null {
+  return get<UploadedModel>(sql`SELECT * FROM "UploadedModel" WHERE "id" = ${id} AND "sessionId" = ${sessionId}`) ?? null;
 }
 
-export async function findSlice(id: string): Promise<SliceResult | null> {
-  return (await db().selectFrom("SliceResult").selectAll().where("id", "=", id).executeTakeFirst()) ?? null;
+export function findSlice(id: string): SliceResult | null {
+  return get<SliceResult>(sql`SELECT * FROM "SliceResult" WHERE "id" = ${id}`) ?? null;
 }
 
 /** The slice cache row for a file + settings key (unique). */
-export async function findSliceByKey(fileHash: string, settingsKey: string): Promise<SliceResult | null> {
-  return (
-    (await db()
-      .selectFrom("SliceResult")
-      .selectAll()
-      .where("fileHash", "=", fileHash)
-      .where("settingsKey", "=", settingsKey)
-      .executeTakeFirst()) ?? null
-  );
+export function findSliceByKey(fileHash: string, settingsKey: string): SliceResult | null {
+  return get<SliceResult>(sql`SELECT * FROM "SliceResult" WHERE "fileHash" = ${fileHash} AND "settingsKey" = ${settingsKey}`) ?? null;
 }
 
-export async function findQuotationByNumber(number: string): Promise<Quotation | null> {
-  return (await db().selectFrom("Quotation").selectAll().where("number", "=", number).executeTakeFirst()) ?? null;
+export function findQuotationByNumber(number: string): Quotation | null {
+  return get<Quotation>(sql`SELECT * FROM "Quotation" WHERE "number" = ${number}`) ?? null;
 }
 
-export async function findQuotation(id: string): Promise<Quotation | null> {
-  return (await db().selectFrom("Quotation").selectAll().where("id", "=", id).executeTakeFirst()) ?? null;
+export function findQuotation(id: string): Quotation | null {
+  return get<Quotation>(sql`SELECT * FROM "Quotation" WHERE "id" = ${id}`) ?? null;
 }
 
 export type QuotationItemWithRefs = QuotationItem & { model: UploadedModel; sliceResult: SliceResult };
@@ -48,40 +34,31 @@ export type QuotationWithItems = Quotation & { items: QuotationItem[] };
 export type QuotationWithItemRefs = Quotation & { items: QuotationItemWithRefs[] };
 
 /** Items of the given quotations in insertion order (Prisma's include order). */
-async function itemsFor(quotationIds: string[]): Promise<Map<string, QuotationItem[]>> {
+function itemsFor(quotationIds: string[]): Map<string, QuotationItem[]> {
   const byQuotation = new Map<string, QuotationItem[]>(quotationIds.map((id) => [id, []]));
   if (quotationIds.length === 0) return byQuotation;
-  const rows = await db()
-    .selectFrom("QuotationItem")
-    .selectAll()
-    .where("quotationId", "in", quotationIds)
-    .orderBy(sql`rowid`)
-    .execute();
+  const rows = all<QuotationItem>(sql`SELECT * FROM "QuotationItem" WHERE "quotationId" IN ${sql.in(quotationIds)} ORDER BY rowid`);
   for (const row of rows) byQuotation.get(row.quotationId)?.push(row);
   return byQuotation;
 }
 
 /** One quotation with its items (`include: { items: true }`). */
-export async function findQuotationWithItems(id: string): Promise<QuotationWithItems | null> {
-  const quotation = await findQuotation(id);
+export function findQuotationWithItems(id: string): QuotationWithItems | null {
+  const quotation = findQuotation(id);
   if (!quotation) return null;
-  return { ...quotation, items: (await itemsFor([quotation.id])).get(quotation.id) ?? [] };
+  return { ...quotation, items: (itemsFor([quotation.id])).get(quotation.id) ?? [] };
 }
 
 /** One quotation with items, each with its model and slice result
  *  (`include: { items: { include: { model: true, sliceResult: true } } }`). */
-export async function findQuotationWithItemRefs(where: { id: string } | { number: string }): Promise<QuotationWithItemRefs | null> {
-  const quotation = "id" in where ? await findQuotation(where.id) : await findQuotationByNumber(where.number);
+export function findQuotationWithItemRefs(where: { id: string } | { number: string }): QuotationWithItemRefs | null {
+  const quotation = "id" in where ? findQuotation(where.id) : findQuotationByNumber(where.number);
   if (!quotation) return null;
-  const items = (await itemsFor([quotation.id])).get(quotation.id) ?? [];
+  const items = (itemsFor([quotation.id])).get(quotation.id) ?? [];
   const modelIds = [...new Set(items.map((i) => i.modelId))];
   const sliceIds = [...new Set(items.map((i) => i.sliceResultId))];
-  const models = modelIds.length
-    ? await db().selectFrom("UploadedModel").selectAll().where("id", "in", modelIds).execute()
-    : [];
-  const slices = sliceIds.length
-    ? await db().selectFrom("SliceResult").selectAll().where("id", "in", sliceIds).execute()
-    : [];
+  const models = all<UploadedModel>(sql`SELECT * FROM "UploadedModel" WHERE "id" IN ${sql.in(modelIds)}`);
+  const slices = all<SliceResult>(sql`SELECT * FROM "SliceResult" WHERE "id" IN ${sql.in(sliceIds)}`);
   const modelById = new Map(models.map((m) => [m.id, m]));
   const sliceById = new Map(slices.map((s) => [s.id, s]));
   return {
@@ -92,11 +69,11 @@ export async function findQuotationWithItemRefs(where: { id: string } | { number
 }
 
 /** Quotations newest first, each with its items. */
-export async function listQuotationsWithItems(options: { limit?: number; createdAfter?: Date } = {}): Promise<QuotationWithItems[]> {
-  let query = db().selectFrom("Quotation").selectAll().orderBy("createdAt", "desc");
-  if (options.createdAfter) query = query.where("createdAt", ">=", options.createdAfter);
-  if (options.limit !== undefined) query = query.limit(options.limit);
-  const quotations = await query.execute();
-  const items = await itemsFor(quotations.map((q) => q.id));
+export function listQuotationsWithItems(options: { limit?: number; createdAfter?: Date } = {}): QuotationWithItems[] {
+  const quotations = all<Quotation>(sql`SELECT * FROM "Quotation"
+    ${options.createdAfter ? sql`WHERE "createdAt" >= ${options.createdAfter}` : sql.empty}
+    ORDER BY "createdAt" DESC
+    ${options.limit !== undefined ? sql`LIMIT ${options.limit}` : sql.empty}`);
+  const items = itemsFor(quotations.map((q) => q.id));
   return quotations.map((q) => ({ ...q, items: items.get(q.id) ?? [] }));
 }

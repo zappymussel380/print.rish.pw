@@ -5,80 +5,55 @@
  * Every reader ignores expired rows, so expiry is exact even though rows are
  * only physically removed by `sweepExpired()` (run periodically by the
  * worker). Compose several calls inside `transaction()` where Redis used a Lua
- * script or MULTI for atomicity.
+ * script or MULTI for atomicity. All synchronous, so they can run inside one.
  */
-import type { ExpressionBuilder } from "kysely";
-import { db, transaction } from "./db";
-import type { DB } from "./schema";
+import { all, get, insert, run, sql, transaction } from "./db";
 
 /** Row is not expired at `now` (NULL expiry = never expires). */
-function live(now: number) {
-  return (eb: ExpressionBuilder<DB, "kv">) => eb.or([eb("expiresAt", "is", null), eb("expiresAt", ">", now)]);
-}
-function liveMember(now: number) {
-  return (eb: ExpressionBuilder<DB, "kv_zset">) => eb.or([eb("expiresAt", "is", null), eb("expiresAt", ">", now)]);
-}
+const live = (now: number) => sql`("expiresAt" IS NULL OR "expiresAt" > ${now})`;
 
 function expiry(ttlMs: number | undefined, now: number): number | null {
   return ttlMs === undefined ? null : now + Math.max(1, Math.ceil(ttlMs));
 }
 
-export async function kvGet(key: string, now = Date.now()): Promise<string | null> {
-  const row = await db().selectFrom("kv").select("val").where("key", "=", key).where(live(now)).executeTakeFirst();
-  return row ? row.val : null;
+export function kvGet(key: string, now = Date.now()): string | null {
+  return get<{ val: string }>(sql`SELECT "val" FROM "kv" WHERE "key" = ${key} AND ${live(now)}`)?.val ?? null;
 }
 
-export async function kvExists(key: string, now = Date.now()): Promise<boolean> {
-  return (await kvGet(key, now)) !== null;
+export function kvExists(key: string, now = Date.now()): boolean {
+  return kvGet(key, now) !== null;
 }
 
 /**
  * SET key val [PX ttl] [NX]. With `nx`, returns false (and changes nothing)
  * when a live value already exists; an expired value counts as absent.
  */
-export async function kvSet(
-  key: string,
-  val: string,
-  options: { ttlMs?: number; nx?: boolean } = {},
-): Promise<boolean> {
+export function kvSet(key: string, val: string, options: { ttlMs?: number; nx?: boolean } = {}): boolean {
   const now = Date.now();
   const expiresAt = expiry(options.ttlMs, now);
+  const upsert = sql`ON CONFLICT ("key") DO UPDATE SET "val" = excluded."val", "expiresAt" = excluded."expiresAt"`;
   if (!options.nx) {
-    await db()
-      .insertInto("kv")
-      .values({ key, val, expiresAt })
-      .onConflict((oc) => oc.column("key").doUpdateSet({ val, expiresAt }))
-      .execute();
+    insert("kv", { key, val, expiresAt }, upsert);
     return true;
   }
-  const result = await db()
-    .insertInto("kv")
-    .values({ key, val, expiresAt })
-    .onConflict((oc) =>
-      oc
-        .column("key")
-        .doUpdateSet({ val, expiresAt })
-        .where((eb) => eb.and([eb("kv.expiresAt", "is not", null), eb("kv.expiresAt", "<=", now)])),
-    )
-    .executeTakeFirst();
-  return Number(result.numInsertedOrUpdatedRows ?? 0) === 1;
+  const { changes } = insert("kv", { key, val, expiresAt }, sql`${upsert} WHERE "kv"."expiresAt" IS NOT NULL AND "kv"."expiresAt" <= ${now}`);
+  return changes === 1;
 }
 
-export async function kvDel(key: string): Promise<void> {
-  await db().deleteFrom("kv").where("key", "=", key).execute();
+export function kvDel(key: string): void {
+  run(sql`DELETE FROM "kv" WHERE "key" = ${key}`);
 }
 
 /** Delete only if the live value still equals `val` (token-checked lock release). */
-export async function kvDelIfEquals(key: string, val: string): Promise<boolean> {
-  const result = await db().deleteFrom("kv").where("key", "=", key).where("val", "=", val).executeTakeFirst();
-  return Number(result.numDeletedRows) === 1;
+export function kvDelIfEquals(key: string, val: string): boolean {
+  return run(sql`DELETE FROM "kv" WHERE "key" = ${key} AND "val" = ${val}`).changes === 1;
 }
 
 /** GETDEL. */
-export async function kvGetDel(key: string): Promise<string | null> {
-  return transaction(async () => {
-    const value = await kvGet(key);
-    if (value !== null) await kvDel(key);
+export function kvGetDel(key: string): string | null {
+  return transaction(() => {
+    const value = kvGet(key);
+    if (value !== null) kvDel(key);
     return value;
   });
 }
@@ -89,19 +64,12 @@ export async function kvGetDel(key: string): Promise<string | null> {
  * otherwise an existing expiry is kept. `ttlMsIfNew` sets an expiry only when
  * the key is created (INCR, then EXPIRE when the result is 1).
  */
-export async function kvIncrBy(
-  key: string,
-  by: number,
-  options: { ttlMs?: number; ttlMsIfNew?: number } = {},
-): Promise<number> {
-  return transaction(async (tx) => {
+export function kvIncrBy(key: string, by: number, options: { ttlMs?: number; ttlMsIfNew?: number } = {}): number {
+  return transaction(() => {
     const now = Date.now();
-    const current = await tx
-      .selectFrom("kv")
-      .select(["val", "expiresAt"])
-      .where("key", "=", key)
-      .where(live(now))
-      .executeTakeFirst();
+    const current = get<{ val: string; expiresAt: number | null }>(
+      sql`SELECT "val", "expiresAt" FROM "kv" WHERE "key" = ${key} AND ${live(now)}`,
+    );
     const next = (current ? Number.parseInt(current.val, 10) || 0 : 0) + by;
     const expiresAt =
       options.ttlMs !== undefined
@@ -109,74 +77,42 @@ export async function kvIncrBy(
         : !current && options.ttlMsIfNew !== undefined
           ? expiry(options.ttlMsIfNew, now)
           : (current?.expiresAt ?? null);
-    await tx
-      .insertInto("kv")
-      .values({ key, val: String(next), expiresAt })
-      .onConflict((oc) => oc.column("key").doUpdateSet({ val: String(next), expiresAt }))
-      .execute();
+    insert("kv", { key, val: String(next), expiresAt }, sql`ON CONFLICT ("key") DO UPDATE SET "val" = excluded."val", "expiresAt" = excluded."expiresAt"`);
     return next;
   });
 }
 
 // --------------------------------------------------------------- scored sets
 
-export async function zAdd(key: string, member: string, score: number, ttlMs?: number): Promise<void> {
+export function zAdd(key: string, member: string, score: number, ttlMs?: number): void {
   const expiresAt = expiry(ttlMs, Date.now());
-  await db()
-    .insertInto("kv_zset")
-    .values({ key, member, score, expiresAt })
-    .onConflict((oc) => oc.columns(["key", "member"]).doUpdateSet({ score, expiresAt }))
-    .execute();
+  insert("kv_zset", { key, member, score, expiresAt }, sql`ON CONFLICT ("key", "member") DO UPDATE SET "score" = excluded."score", "expiresAt" = excluded."expiresAt"`);
 }
 
-export async function zRem(key: string, member: string): Promise<void> {
-  await db().deleteFrom("kv_zset").where("key", "=", key).where("member", "=", member).execute();
+export function zRem(key: string, member: string): void {
+  run(sql`DELETE FROM "kv_zset" WHERE "key" = ${key} AND "member" = ${member}`);
 }
 
 /** ZREMRANGEBYSCORE key -inf maxScore (also drops members whose own expiry passed). */
-export async function zRemUpTo(key: string, maxScore: number, now = Date.now()): Promise<void> {
-  await db()
-    .deleteFrom("kv_zset")
-    .where("key", "=", key)
-    .where((eb) => eb.or([eb("score", "<=", maxScore), eb.and([eb("expiresAt", "is not", null), eb("expiresAt", "<=", now)])]))
-    .execute();
+export function zRemUpTo(key: string, maxScore: number, now = Date.now()): void {
+  run(sql`DELETE FROM "kv_zset" WHERE "key" = ${key} AND ("score" <= ${maxScore} OR ("expiresAt" IS NOT NULL AND "expiresAt" <= ${now}))`);
 }
 
 /** Live members in ascending score order. */
-export async function zMembers(key: string, now = Date.now()): Promise<{ member: string; score: number }[]> {
-  return db()
-    .selectFrom("kv_zset")
-    .select(["member", "score"])
-    .where("key", "=", key)
-    .where(liveMember(now))
-    .orderBy("score", "asc")
-    .orderBy("member", "asc")
-    .execute();
+export function zMembers(key: string, now = Date.now()): { member: string; score: number }[] {
+  return all(sql`SELECT "member", "score" FROM "kv_zset" WHERE "key" = ${key} AND ${live(now)} ORDER BY "score" ASC, "member" ASC`);
 }
 
-export async function zCard(key: string, now = Date.now()): Promise<number> {
-  const row = await db()
-    .selectFrom("kv_zset")
-    .select((eb) => eb.fn.countAll<number>().as("n"))
-    .where("key", "=", key)
-    .where(liveMember(now))
-    .executeTakeFirstOrThrow();
-  return Number(row.n);
+export function zCard(key: string, now = Date.now()): number {
+  return Number(get<{ n: number }>(sql`SELECT count(*) AS "n" FROM "kv_zset" WHERE "key" = ${key} AND ${live(now)}`)?.n ?? 0);
 }
 
-export async function zHas(key: string, member: string, now = Date.now()): Promise<boolean> {
-  const row = await db()
-    .selectFrom("kv_zset")
-    .select("member")
-    .where("key", "=", key)
-    .where("member", "=", member)
-    .where(liveMember(now))
-    .executeTakeFirst();
-  return row !== undefined;
+export function zHas(key: string, member: string, now = Date.now()): boolean {
+  return get(sql`SELECT 1 FROM "kv_zset" WHERE "key" = ${key} AND "member" = ${member} AND ${live(now)}`) !== undefined;
 }
 
 /** Physically remove expired keys and members. */
-export async function sweepExpired(now = Date.now()): Promise<void> {
-  await db().deleteFrom("kv").where("expiresAt", "is not", null).where("expiresAt", "<=", now).execute();
-  await db().deleteFrom("kv_zset").where("expiresAt", "is not", null).where("expiresAt", "<=", now).execute();
+export function sweepExpired(now = Date.now()): void {
+  run(sql`DELETE FROM "kv" WHERE "expiresAt" IS NOT NULL AND "expiresAt" <= ${now}`);
+  run(sql`DELETE FROM "kv_zset" WHERE "expiresAt" IS NOT NULL AND "expiresAt" <= ${now}`);
 }

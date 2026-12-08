@@ -1,7 +1,7 @@
 import { chmod, chown, mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { createLogger } from "@print/shared/logger";
-import { Queue, Worker, closeDatabase, databasePath, findModel, findSlice, db, json, kv, repeatEvery, sweepJobs, type ActiveJob } from "@print/db";
+import { Queue, Worker, closeDatabase, databasePath, findModel, findSlice, get, json, kv, run, sql, repeatEvery, sweepJobs, type ActiveJob } from "@print/db";
 import {
   WORKER_HEARTBEAT_KEY,
   INGEST_QUEUE,
@@ -293,7 +293,7 @@ async function ensureThumbnail(modelId: string, storedPath: string, format: stri
     }
     await chmod(thumbPath, 0o600);
 
-    await db().updateTable("UploadedModel").set({ thumbPath }).where("id", "=", modelId).execute();
+    run(sql`UPDATE "UploadedModel" SET "thumbPath" = ${thumbPath} WHERE "id" = ${modelId}`);
   } catch (err) {
     // A thumbnail is a nicety; never fail the slice because of it.
     log.warn({ modelId, err: String(err) }, "thumbnail render failed");
@@ -304,7 +304,7 @@ async function ensureThumbnail(modelId: string, storedPath: string, format: stri
 // first open here may create the -wal/-shm sidecars root-owned, which would
 // lock the api out of writing. Open now and hand all three to the storage uid;
 // they persist for as long as this process keeps its connection.
-await db().selectFrom("schema_migrations").select("name").limit(1).execute();
+get(sql`SELECT "name" FROM "schema_migrations" LIMIT 1`);
 if (runningAsRoot && databasePath() !== ":memory:") {
   for (const suffix of ["", "-wal", "-shm"]) {
     await chown(databasePath() + suffix, config.storageUid, config.storageGid).catch((error: NodeJS.ErrnoException) => {
@@ -344,7 +344,7 @@ log.info({ concurrency: config.concurrency }, "slice worker ready");
 
 // Upload parsing is a separate FIFO with one active job across every worker
 // process (globalConcurrency), whatever each process's own concurrency.
-const ingestStore = { zrem: (key: string, member: string) => kv.zRem(key, member) };
+const ingestStore = { zrem: async (key: string, member: string) => kv.zRem(key, member) };
 const ingestQueue = new Queue<IngestJobData, IngestJobResult>(INGEST_QUEUE);
 const ingestWorker = new Worker<IngestJobData, IngestJobResult>(
   INGEST_QUEUE,
@@ -421,13 +421,27 @@ const maintenanceWorker = new Worker(MAINTENANCE_QUEUE, async (job) => {
 maintenanceWorker.on("failed", (_job, err) => log.error({ err: err.message }, "retention job failed"));
 
 // Liveness key for the container healthcheck and the web's "processor online".
-const beat = () => kv.kvSet(WORKER_HEARTBEAT_KEY, String(Date.now()), { ttlMs: 30_000 }).catch(() => {});
-void beat();
+const beat = () => {
+  try {
+    kv.kvSet(WORKER_HEARTBEAT_KEY, String(Date.now()), { ttlMs: 30_000 });
+  } catch {
+    // a missed beat; the next one is 10 s away
+  }
+};
+beat();
 const beatTimer = setInterval(beat, 10_000);
 // Expired cache/limit rows and finished jobs past their retention.
 const sweepTimer = setInterval(() => {
-  void kv.sweepExpired().catch((error: unknown) => log.warn({ err: String(error) }, "kv sweep failed"));
-  void sweepJobs().catch((error: unknown) => log.warn({ err: String(error) }, "job sweep failed"));
+  try {
+    kv.sweepExpired();
+  } catch (error) {
+    log.warn({ err: String(error) }, "kv sweep failed");
+  }
+  try {
+    sweepJobs();
+  } catch (error) {
+    log.warn({ err: String(error) }, "job sweep failed");
+  }
 }, 60_000);
 
 async function shutdown(signal: string) {

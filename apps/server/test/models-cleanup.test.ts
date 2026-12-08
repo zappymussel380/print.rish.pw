@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "bun:test";
 import { vi } from "@print/shared/test-vi";
-import { db, newId, rawDatabase } from "@print/db";
+import { all, newId, rawDatabase, sql } from "@print/db";
 import { insertModel, insertQuotation, useTestDatabase } from "@print/db/testing";
 const __actual = [
   { ...(await import("@print/db")) } as typeof import("@print/db"),
@@ -55,11 +55,14 @@ vi.mock("@print/db", async () => {
   const actual = __actual[0];
   return {
     ...actual,
-    modelNotQuoted: ((eb: Parameters<typeof actual.modelNotQuoted>[0]) => {
-      mocks.onNotQuoted.calls += 1;
-      mocks.onNotQuoted.hook?.(mocks.onNotQuoted.calls);
-      return actual.modelNotQuoted(eb);
-    }) as typeof actual.modelNotQuoted,
+    // Count the route's per-model deletes; a hook can act just before one runs.
+    run: ((query: Parameters<typeof actual.run>[0]) => {
+      if (query.text.startsWith(`DELETE FROM "UploadedModel"`)) {
+        mocks.onNotQuoted.calls += 1;
+        mocks.onNotQuoted.hook?.(mocks.onNotQuoted.calls);
+      }
+      return actual.run(query);
+    }) as typeof actual.run,
   };
 });
 vi.mock("@/lib/session", async () => ({ ...__actual[1], ...(await (() => ({ getQuoteSessionId: vi.fn(async () => SESSION) }))()) }));
@@ -119,7 +122,7 @@ async function seed(rows: Row[]) {
     if (attached) attachNow(row.id);
   }
 }
-const ids = async () => (await db().selectFrom("UploadedModel").select("id").orderBy("id").execute()).map((r) => r.id);
+const ids = async () => all<{ id: string }>(sql`SELECT "id" FROM "UploadedModel" ORDER BY "id"`).map((r) => r.id);
 
 describe("DELETE /api/models — session cleanup", () => {
   it("deletes stranded orphans but preserves on-screen, quoted, and other-session models", async () => {
@@ -168,9 +171,9 @@ describe("DELETE /api/models — session cleanup", () => {
 
     // Reproduce the race: the select returns the unattached snapshot [A, B], then
     // a concurrent checkout attaches A before the route's atomic delete of A.
-    // (Call 1 builds the select; call 2 builds A's delete, after the select ran.)
+    // (Delete 1 is A's, after the select ran.)
     mocks.onNotQuoted.hook = (call) => {
-      if (call === 2) attachNow("A");
+      if (call === 1) attachNow("A");
     };
 
     const res = await DELETE(req({ keep: [] }));

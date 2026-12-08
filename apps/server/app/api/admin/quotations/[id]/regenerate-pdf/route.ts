@@ -1,5 +1,5 @@
 import { writeFile } from "node:fs/promises";
-import { db, findQuotationWithItemRefs } from "@print/db";
+import { findQuotationWithItemRefs, run, sql } from "@print/db";
 import { ACCENTS, type MaterialId, type SupportMode } from "@print/shared";
 import { jsonError, requireAdminApi } from "@/lib/api-util";
 import { env } from "@/lib/env";
@@ -126,11 +126,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
         // the deletion countdown customers were promised.
         if (quotation.pdfPath !== path) {
           try {
-            await db()
-              .updateTable("Quotation")
-              .set({ pdfPath: path, updatedAt: new Date() })
-              .where("id", "=", id)
-              .execute();
+            run(sql`UPDATE "Quotation" SET "pdfPath" = ${path}, "updatedAt" = ${new Date()} WHERE "id" = ${id}`);
           } catch (err) {
             await removeQuietly(path).catch(() => {});
             throw err;

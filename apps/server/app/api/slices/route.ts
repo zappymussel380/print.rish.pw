@@ -1,4 +1,4 @@
-import { db, findSessionModel, findSlice, findSliceByKey, isUniqueViolation, json, newId } from "@print/db";
+import { findSessionModel, findSlice, findSliceByKey, get, insertReturning, isUniqueViolation, json, newId, run, sql, type SliceResult, type SliceStatus } from "@print/db";
 import {
   assertConfigAvailable,
   type SliceJobData,
@@ -65,12 +65,8 @@ export async function POST(request: Request) {
     }
     const attemptId = crypto.randomUUID();
     const progressUpdatedAt = new Date();
-    const retry = await db()
-      .updateTable("SliceResult")
-      .where("id", "=", existing.id)
-      .where("attemptId", "=", existing.attemptId)
-      .where("status", "=", "FAILED")
-      .set({
+    const retry = run(sql`
+      UPDATE "SliceResult" SET ${sql.set({
         attemptId,
         status: "QUEUED",
         progressPct: 0,
@@ -80,9 +76,9 @@ export async function POST(request: Request) {
         errorCode: null,
         errorMessage: null,
         completedAt: null,
-      })
-      .executeTakeFirst();
-    if (Number(retry.numUpdatedRows) !== 1) {
+      })}
+      WHERE "id" = ${existing.id} AND "attemptId" = ${existing.attemptId} AND "status" = 'FAILED'`);
+    if (retry.changes !== 1) {
       const current = await findSlice(existing.id);
       if (!current) {
         return jsonError(409, "SLICE_CHANGED", "Slice state changed; retry the request");
@@ -118,19 +114,15 @@ export async function POST(request: Request) {
   // (fileHash, settingsKey) unique constraint.
   let row;
   try {
-    row = await db()
-      .insertInto("SliceResult")
-      .values({
-        id: newId(),
-        attemptId: crypto.randomUUID(),
-        fileHash: model.fileHash,
-        settingsKey: key,
-        settingsJson: json(settings),
-        status: "QUEUED",
-        slicerVersion: "",
-      })
-      .returningAll()
-      .executeTakeFirstOrThrow();
+    row = insertReturning<SliceResult>("SliceResult", {
+      id: newId(),
+      attemptId: crypto.randomUUID(),
+      fileHash: model.fileHash,
+      settingsKey: key,
+      settingsJson: json(settings),
+      status: "QUEUED",
+      slicerVersion: "",
+    });
   } catch (err) {
     if (isUniqueViolation(err)) {
       const winner = await findSliceByKey(model.fileHash, key);
@@ -168,11 +160,9 @@ async function enqueue(
     // The worker writes the terminal database state before the job row is
     // marked completed. Re-check after observing a non-live (or missing) queue job so a
     // request with a stale RUNNING snapshot cannot remove/requeue completed work.
-    const current = await db()
-      .selectFrom("SliceResult")
-      .select(["status", "attemptId"])
-      .where("id", "=", sliceResultId)
-      .executeTakeFirst();
+    const current = get<{ status: SliceStatus; attemptId: string }>(
+      sql`SELECT "status", "attemptId" FROM "SliceResult" WHERE "id" = ${sliceResultId}`,
+    );
     if (
       !current ||
       current.attemptId !== attemptId ||
@@ -181,7 +171,13 @@ async function enqueue(
       return;
     }
 
-    if (existingJob) await queue.remove(jobId).catch(() => {});
+    if (existingJob) {
+      try {
+        queue.remove(jobId);
+      } catch {
+        // the add below dedupes on the job id either way
+      }
+    }
   }
 
   await queue.add(

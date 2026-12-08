@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "bun:test";
 import { vi } from "@print/shared/test-vi";
 import { strToU8, zipSync } from "fflate";
 import { ProfileUploadRejected, parseProfileUpload } from "@/lib/slicer-profile-upload";
-import { db } from "@print/db";
+import { all, sql, type SlicerProfileUpload } from "@print/db";
 import { insertProfile, useTestDatabase } from "@print/db/testing";
 const __actual = [
   { ...(await import("@/lib/queue")) } as typeof import("@/lib/queue"),
@@ -25,7 +25,7 @@ vi.mock("@/lib/security", async () => ({ ...__actual[2], ...(await (() => securi
 const { GET, POST, DELETE } = await import("@/app/api/admin/slicer-profiles/route");
 const { getPrinterProfile, getPrinterSpec } = await import("@/lib/printer");
 
-const uploads = () => db().selectFrom("SlicerProfileUpload").selectAll().orderBy("slot").orderBy("createdAt").execute();
+const uploads = async () => all<SlicerProfileUpload>(sql`SELECT * FROM "SlicerProfileUpload" ORDER BY "slot", "createdAt"`);
 const json = (value: object) => strToU8(JSON.stringify(value));
 const myPla = { name: "My PLA", inherits: "Generic PLA @System", filament_settings_id: ["My PLA"] };
 const req = (query: string) =>

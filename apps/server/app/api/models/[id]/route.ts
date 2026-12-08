@@ -1,4 +1,4 @@
-import { db, modelNotQuoted } from "@print/db";
+import { get, modelNotQuoted, run, sql, type UploadedModel } from "@print/db";
 import { UUID_RE } from "@print/shared";
 import { guardMutation, jsonError } from "@/lib/api-util";
 import { RATE_LIMITS } from "@/lib/security";
@@ -16,20 +16,12 @@ export async function DELETE(request: Request, ctx: { params: Promise<{ id: stri
   const sessionId = await getQuoteSessionId();
   if (!sessionId) return jsonError(401, "NO_SESSION", "No quote session");
 
-  const model = await db()
-    .selectFrom("UploadedModel")
-    .selectAll()
-    .where("id", "=", id)
-    .where("sessionId", "=", sessionId)
-    .executeTakeFirst();
+  const model = get<UploadedModel>(sql`SELECT * FROM "UploadedModel" WHERE "id" = ${id} AND "sessionId" = ${sessionId}`);
   if (!model) return jsonError(404, "NOT_FOUND", "Model not found in this session");
-  const deleted = await db()
-    .deleteFrom("UploadedModel")
-    .where("id", "=", model.id)
-    .where("sessionId", "=", sessionId)
-    .where(modelNotQuoted)
-    .executeTakeFirst();
-  if (Number(deleted.numDeletedRows) === 0) {
+  const deleted = run(
+    sql`DELETE FROM "UploadedModel" WHERE "id" = ${model.id} AND "sessionId" = ${sessionId} AND ${modelNotQuoted}`,
+  );
+  if (deleted.changes === 0) {
     return jsonError(409, "IN_QUOTATION", "Model already belongs to a submitted quotation");
   }
 

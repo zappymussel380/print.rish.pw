@@ -1,4 +1,4 @@
-import { kv, sql, db as database } from "@print/db";
+import { get, kv, sql } from "@print/db";
 import { sendOperatorAlert } from "@/lib/telegram";
 import { createWorkerHeartbeatAlertMonitor } from "@/lib/worker-heartbeat-alert";
 import { WORKER_HEARTBEAT_KEY } from "@print/shared";
@@ -21,8 +21,8 @@ async function checkHealth(): Promise<HealthSnapshot> {
   const [db, workerHeartbeat] = await Promise.allSettled([
     // Reading a table (not just SELECT 1) also catches an unmigrated or
     // replaced database file.
-    sql`SELECT 1 FROM "schema_migrations" LIMIT 1`.execute(database()),
-    kv.kvExists(WORKER_HEARTBEAT_KEY),
+    (async () => get(sql`SELECT 1 FROM "schema_migrations" LIMIT 1`))(),
+    (async () => kv.kvExists(WORKER_HEARTBEAT_KEY))(),
   ]);
   const dbOk = db.status === "fulfilled";
   const workerOk = dbOk && workerHeartbeat.status === "fulfilled" && workerHeartbeat.value;

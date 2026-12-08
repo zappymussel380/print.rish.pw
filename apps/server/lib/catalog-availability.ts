@@ -1,5 +1,5 @@
 import { cache } from "react";
-import { db, getSettingRow, putSetting } from "@print/db";
+import { all, getSettingRow, putSetting, sql } from "@print/db";
 import {
   CUSTOM_FILAMENT_SLOTS,
   CUSTOM_MATERIAL_IDS,
@@ -34,12 +34,9 @@ export const getStoredCatalogAvailability = cache(async (): Promise<Availability
 /** The shop's own materials that have a live, test-sliced filament profile. */
 export const getReadyCustomMaterials = cache(async (): Promise<ReadonlySet<CustomMaterialId>> => {
   try {
-    const rows = await db()
-      .selectFrom("SlicerProfileUpload")
-      .select("slot")
-      .where("status", "=", "ACTIVE")
-      .where("slot", "in", [...CUSTOM_FILAMENT_SLOTS])
-      .execute();
+    const rows = all<{ slot: string | null }>(
+      sql`SELECT "slot" FROM "SlicerProfileUpload" WHERE "status" = 'ACTIVE' AND "slot" IN ${sql.in([...CUSTOM_FILAMENT_SLOTS])}`,
+    );
     return new Set(rows.flatMap((r) => (r.slot ? [slotMaterial(r.slot as ProfileSlot) as CustomMaterialId] : [])));
   } catch {
     // Unknown means not ready: a custom material is never offered on a guess.

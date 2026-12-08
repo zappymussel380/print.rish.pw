@@ -10,7 +10,7 @@ import {
   type IngestJobData,
   type IngestJobResult,
 } from "@print/shared";
-import { db, rawDatabase, type ActiveJob } from "@print/db";
+import { all, rawDatabase, sql, type ActiveJob, type UploadedModel } from "@print/db";
 import { insertModel, useTestDatabase } from "@print/db/testing";
 const __actual = [
   { ...(await import("./config.js")) } as typeof import("./config.js"),
@@ -131,7 +131,7 @@ beforeEach(async () => {
   useTestDatabase();
 });
 
-const modelRows = () => db().selectFrom("UploadedModel").selectAll().execute();
+const modelRows = async () => all<UploadedModel>(sql`SELECT * FROM "UploadedModel"`);
 
 /** Model files and thumbnails left in the upload directory. */
 async function artifacts(): Promise<string[]> {

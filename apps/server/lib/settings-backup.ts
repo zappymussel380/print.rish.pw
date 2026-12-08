@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { db, getSettings } from "@print/db";
+import { all, getSettings, sql, type SlicerProfileUpload } from "@print/db";
 import {
   availabilitySchema,
   faqSettingsSchema,
@@ -115,13 +115,10 @@ export async function buildBackup(now = new Date()): Promise<SettingsBackup> {
   const keys = SECTION_NAMES.map((name) => BACKUP_SECTIONS[name].key);
   const [rows, presets] = await Promise.all([
     getSettings(keys),
-    db()
-      .selectFrom("SlicerProfileUpload")
-      .select(["slot", "presetName", "originalName", "raw"])
-      .where("status", "=", "ACTIVE")
-      .where("slot", "is not", null)
-      .orderBy("slot", "asc")
-      .execute(),
+    all<Pick<SlicerProfileUpload, "slot" | "presetName" | "originalName" | "raw">>(
+      sql`SELECT "slot", "presetName", "originalName", "raw" FROM "SlicerProfileUpload"
+          WHERE "status" = 'ACTIVE' AND "slot" IS NOT NULL ORDER BY "slot" ASC`,
+    ),
   ]);
   const sections: SettingsBackup["sections"] = {};
   for (const name of SECTION_NAMES) {
@@ -321,12 +318,9 @@ export async function restoreBackup(raw: unknown): Promise<RestoreReport> {
 async function restorePresets(presets: z.infer<typeof presetSchema>[], report: RestoreReport): Promise<void> {
   if (presets.length === 0) return;
   const advanced = advancedProfilesEnabled();
-  const live = await db()
-    .selectFrom("SlicerProfileUpload")
-    .select(["slot", "raw"])
-    .where("status", "=", "ACTIVE")
-    .where("slot", "is not", null)
-    .execute();
+  const live = all<Pick<SlicerProfileUpload, "slot" | "raw">>(
+    sql`SELECT "slot", "raw" FROM "SlicerProfileUpload" WHERE "status" = 'ACTIVE' AND "slot" IS NOT NULL`,
+  );
   for (const preset of presets) {
     const what = `Preset "${preset.presetName}"`;
     if (!isProfileSlot(preset.slot)) {

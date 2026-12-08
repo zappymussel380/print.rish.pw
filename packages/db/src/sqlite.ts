@@ -3,9 +3,8 @@
  *
  * Runs on Node 24's built-in `node:sqlite` (the worker in production) and on
  * `bun:sqlite` (the server, migrate and tests). Both are synchronous, prepared-statement
- * APIs; this file shapes either into the small `SqliteDatabase` interface
- * Kysely's SqliteDialect expects, and owns the value conventions documented in
- * migrations/0001_init.sql:
+ * APIs; this file opens either with the same pragmas and owns the value
+ * conventions documented in migrations/0001_init.sql (applied by ./db.ts):
  *
  *   - Date parameters are stored as epoch milliseconds; columns listed in
  *     DATE_COLUMNS come back as Date.
@@ -13,7 +12,6 @@
  *     must pass `json(value)` (see ./json.ts) — strings are never guessed at.
  *   - booleans are stored as 0/1, undefined as NULL.
  */
-import type { SqliteDatabase, SqliteStatement } from "kysely";
 
 export const DATE_COLUMNS = new Set([
   "createdAt",
@@ -65,49 +63,33 @@ export function fromRow(row: Record<string, unknown>): Record<string, unknown> {
 /** Minimal common surface of node:sqlite's StatementSync and bun:sqlite's Statement. */
 interface NativeStatement {
   all(...params: unknown[]): unknown[];
-  run(...params: unknown[]): { changes: number | bigint; lastInsertRowid: number | bigint };
-  iterate(...params: unknown[]): IterableIterator<unknown>;
+  run(...params: unknown[]): { changes: number | bigint };
 }
 
+/** Minimal common surface of node:sqlite's DatabaseSync and bun:sqlite's Database. */
 interface NativeDatabase {
   prepare(sql: string): NativeStatement;
   exec(sql: string): void;
   close(): void;
 }
 
-/** Whether a statement yields rows. Decided from the SQL itself so it behaves
- *  the same on both drivers (node:sqlite has no `reader` flag). */
-function returnsRows(sql: string): boolean {
-  const head = sql.trimStart().slice(0, 10).toLowerCase();
-  if (head.startsWith("select") || head.startsWith("with") || head.startsWith("pragma") || head.startsWith("values")) {
-    return true;
-  }
-  return /\breturning\b/i.test(sql);
-}
-
-class Statement implements SqliteStatement {
-  readonly reader: boolean;
-  constructor(
-    private readonly stmt: NativeStatement,
-    sql: string,
-  ) {
-    this.reader = returnsRows(sql);
-  }
-  all(parameters: ReadonlyArray<unknown>): unknown[] {
+/** A prepared statement: parameters as one array, converted with toParam;
+ *  rows converted with fromRow. */
+export class Statement {
+  constructor(private readonly stmt: NativeStatement) {}
+  all(parameters: readonly unknown[] = []): Record<string, unknown>[] {
     return this.stmt.all(...parameters.map(toParam)).map((row) => fromRow({ ...(row as object) }));
   }
-  run(parameters: ReadonlyArray<unknown>) {
-    return this.stmt.run(...parameters.map(toParam));
-  }
-  *iterate(parameters: ReadonlyArray<unknown>): IterableIterator<unknown> {
-    for (const row of this.stmt.iterate(...parameters.map(toParam))) yield fromRow({ ...(row as object) });
+  run(parameters: readonly unknown[] = []): { changes: number } {
+    return { changes: Number(this.stmt.run(...parameters.map(toParam)).changes) };
   }
 }
 
-export class Database implements SqliteDatabase {
+/** The driver's connection, as far as this package uses it. */
+export class Database {
   constructor(readonly native: NativeDatabase) {}
-  prepare(sql: string): SqliteStatement {
-    return new Statement(this.native.prepare(sql), sql);
+  prepare(sql: string): Statement {
+    return new Statement(this.native.prepare(sql));
   }
   exec(sql: string): void {
     this.native.exec(sql);

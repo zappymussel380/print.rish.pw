@@ -18,7 +18,7 @@ const envSnapshot = new Map<string, string | undefined>();
 const globalSnapshot = new Map<PropertyKey, PropertyDescriptor | undefined>();
 
 /** Settle pending promise chains. Code under test may await a few hundred
- *  microtask hops (Kysely over SQLite) before it arms its next timer. */
+ *  microtask hops before it arms its next timer. */
 function flushMicrotasks(rounds = 1000): Promise<void> {
   let chain = Promise.resolve();
   for (let i = 0; i < rounds; i++) chain = chain.then(() => undefined);

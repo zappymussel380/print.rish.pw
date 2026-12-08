@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { db, json, newId, transaction, useDatabase, closeDatabase, rawDatabase, isUniqueViolation } from "./db";
+import { all, get, insert, json, newId, run, sql, transaction, useDatabase, closeDatabase, rawDatabase, isUniqueViolation } from "./db";
 import { Queue, Worker, STALLED_REASON, sweepJobs } from "./jobs";
 import * as kv from "./kv";
 import { migrate } from "./migrate";
@@ -42,26 +42,27 @@ describe("value conventions", () => {
 
     const at = new Date("2026-12-07T10:20:30.456Z");
     const id = newId();
-    await db()
-      .insertInto("UploadedModel")
-      .values({
-        id,
-        sessionId: newId(),
-        originalName: "a.stl",
-        storedPath: "/x",
-        fileHash: "a".repeat(64),
-        sizeBytes: 10,
-        format: "stl",
-        defaultConfig: json({ material: "PLA" }),
-        submittedAt: at,
-      })
-      .execute();
-    const row = await db().selectFrom("UploadedModel").selectAll().where("id", "=", id).executeTakeFirstOrThrow();
+    insert("UploadedModel", {
+      id,
+      sessionId: newId(),
+      originalName: "a.stl",
+      storedPath: "/x",
+      fileHash: "a".repeat(64),
+      sizeBytes: 10,
+      format: "stl",
+      defaultConfig: json({ material: "PLA" }),
+      submittedAt: at,
+      sourceConfig: undefined,
+    });
+    const row = get<{ submittedAt: Date; createdAt: Date; defaultConfig: unknown; lockedConfig: unknown; sourceConfig: unknown }>(
+      sql`SELECT * FROM "UploadedModel" WHERE "id" = ${id}`,
+    )!;
     expect(row.submittedAt).toEqual(at);
     expect(row.createdAt).toBeInstanceOf(Date);
     expect(Math.abs(row.createdAt.getTime() - Date.now())).toBeLessThan(5000);
     expect(row.defaultConfig).toEqual({ material: "PLA" });
     expect(row.lockedConfig).toBeNull();
+    expect(row.sourceConfig).toBeNull();
   });
 
   it("enforces enum checks and unique keys", async () => {
@@ -72,28 +73,73 @@ describe("value conventions", () => {
       settingsJson: json({}),
       slicerVersion: "",
     };
-    await db().insertInto("SliceResult").values({ id: newId(), ...base }).execute();
-    const dup = await db().insertInto("SliceResult").values({ id: newId(), ...base }).execute().catch((e: unknown) => e);
+    insert("SliceResult", { id: newId(), ...base });
+    let dup: unknown;
+    try {
+      insert("SliceResult", { id: newId(), ...base });
+    } catch (error) {
+      dup = error;
+    }
     expect(isUniqueViolation(dup)).toBe(true);
-    await expect(
-      db().insertInto("SliceResult").values({ id: newId(), ...base, settingsKey: "k2", status: "BOGUS" as never }).execute(),
-    ).rejects.toThrow();
+    expect(() => insert("SliceResult", { id: newId(), ...base, settingsKey: "k2", status: "BOGUS" })).toThrow();
+  });
+});
+
+describe("sql", () => {
+  it("binds every interpolated value as a parameter, never as SQL text", () => {
+    const evil = `x'); DROP TABLE "AppSetting"; --`;
+    const q = sql`SELECT * FROM "AppSetting" WHERE "key" = ${evil} AND ${sql`"value" IS NOT ${null}`}`;
+    expect(q.text).toBe(`SELECT * FROM "AppSetting" WHERE "key" = ? AND "value" IS NOT ?`);
+    expect(q.params).toEqual([evil, null]);
+    putSetting(evil, 1);
+    expect(getSetting(evil)).toBe(1);
+    expect(all(sql`SELECT "key" FROM "AppSetting"`)).toEqual([{ key: evil }]);
+  });
+
+  it("builds IN lists, SET lists and checked identifiers", () => {
+    expect(sql`x IN ${sql.in([1, 2])}`.text).toBe("x IN (?, ?)");
+    putSetting("a", 1);
+    expect(all(sql`SELECT "key" FROM "AppSetting" WHERE "key" IN ${sql.in([])}`)).toEqual([]);
+    const set = sql.set({ a: 1, b: undefined, c: null });
+    expect(set.text).toBe(`"a" = ?, "c" = ?`);
+    expect(set.params).toEqual([1, null]);
+    expect(() => sql.id(`a"; DROP`)).toThrow();
+    expect(() => sql.set({ "x = 1 --": 1 })).toThrow();
+  });
+
+  it("converts Date and boolean parameters", () => {
+    const at = new Date("2026-01-02T03:04:05.678Z");
+    expect(get<{ v: number; b: number }>(sql`SELECT ${at} AS "v", ${true} AS "b"`)).toEqual({ v: at.getTime(), b: 1 });
+  });
+
+  it("reports changed rows", () => {
+    putSetting("a", 1);
+    expect(run(sql`UPDATE "AppSetting" SET "value" = ${json(2)} WHERE "key" = ${"a"}`).changes).toBe(1);
+    expect(run(sql`DELETE FROM "AppSetting" WHERE "key" = ${"missing"}`).changes).toBe(0);
   });
 });
 
 describe("transaction", () => {
-  it("rolls back on error and lets nested helpers join", async () => {
-    await expect(
-      transaction(async () => {
-        await putSetting("a", 1);
-        await transaction(async () => putSetting("b", 2));
+  it("rolls back on error and lets nested calls join", () => {
+    expect(() =>
+      transaction(() => {
+        putSetting("a", 1);
+        transaction(() => putSetting("b", 2));
         throw new Error("boom");
       }),
-    ).rejects.toThrow("boom");
-    expect(await getSetting("a")).toBeNull();
-    expect(await getSetting("b")).toBeNull();
-    await transaction(async () => putSetting("a", 3));
-    expect(await getSetting("a")).toBe(3);
+    ).toThrow("boom");
+    expect(getSetting("a")).toBeNull();
+    expect(getSetting("b")).toBeNull();
+    transaction(() => putSetting("a", 3));
+    expect(getSetting("a")).toBe(3);
+  });
+
+  it("refuses an async body and rolls it back", () => {
+    expect(() => transaction((async () => putSetting("x", 1)) as never)).toThrow(/synchronous/);
+    expect(getSetting("x")).toBeNull();
+    // The connection is usable afterwards (no transaction left open).
+    transaction(() => putSetting("y", 1));
+    expect(getSetting("y")).toBe(1);
   });
 });
 
@@ -165,7 +211,7 @@ describe("jobs", () => {
   it("fails a stalled job when maxStalledCount is 0, and honours global concurrency", async () => {
     const q = new Queue("s");
     await q.add("x", {}, { jobId: "stuck" });
-    await db().updateTable("jobs").set({ state: "active", lockedBy: "dead", lockedUntil: Date.now() - 1 }).where("id", "=", "stuck").execute();
+    run(sql`UPDATE "jobs" SET "state" = 'active', "lockedBy" = 'dead', "lockedUntil" = ${Date.now() - 1} WHERE "id" = 'stuck'`);
     await q.add("x", {}, { jobId: "next" });
     const failed: string[] = [];
     const w = new Worker("s", async () => "ok", { pollMs: 5, maxStalledCount: 0, globalConcurrency: 1 });

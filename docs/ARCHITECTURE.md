@@ -41,7 +41,7 @@ share a pnpm workspace:
 
 They share three workspace packages:
 
-- **`@print/db`** — the SQLite schema and migrations, Kysely query helpers,
+- **`@print/db`** — the SQLite schema and migrations, the `sql` query helpers,
   the job queue (`jobs.ts`) and expiring keys (`kv.ts`).
 - **`@print/shared`** — the pricing engine, the product catalog, zod schemas,
   the settings key, the WhatsApp/order-summary builders, money/format helpers.

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { vi } from "@print/shared/test-vi";
-import { db, findModel, findQuotation, newId, rawDatabase } from "@print/db";
+import { all, findModel, findQuotation, insert, insertReturning, newId, rawDatabase, sql, type Sql } from "@print/db";
 import { insertItem, insertModel, insertQuotation, useTestDatabase } from "@print/db/testing";
 const __actual = [
   { ...(await import("@print/db")) } as typeof import("@print/db"),
@@ -14,18 +14,20 @@ const __actual = [
 
 const DAY_MS = 86_400_000;
 const state = vi.hoisted(() => ({ dir: "", pdfDir: "" }));
-// Called each time a query applies the "on no quotation" filter.
-const notQuoted = vi.hoisted(() => ({ calls: 0, hook: null as null | ((call: number) => void) }));
+// Called just before each DELETE of an UploadedModel row runs.
+const notQuoted = vi.hoisted(() => ({ calls: 0, hook: null as null | ((call: number, query: Sql) => void) }));
 
 vi.mock("@print/db", async () => {
   const actual = __actual[0];
   return {
     ...actual,
-    modelNotQuoted: ((eb: Parameters<typeof actual.modelNotQuoted>[0]) => {
-      notQuoted.calls += 1;
-      notQuoted.hook?.(notQuoted.calls);
-      return actual.modelNotQuoted(eb);
-    }) as typeof actual.modelNotQuoted,
+    run: ((query: Sql) => {
+      if (query.text.trimStart().startsWith(`DELETE FROM "UploadedModel"`)) {
+        notQuoted.calls += 1;
+        notQuoted.hook?.(notQuoted.calls, query);
+      }
+      return actual.run(query);
+    }) as typeof actual.run,
   };
 });
 
@@ -80,7 +82,7 @@ async function quotationWithPdf(status: "COMPLETED" | "DELIVERED" | "CANCELLED" 
   const pdfPath = withPdf ? join(state.pdfDir, `${number}.pdf`) : null;
   if (pdfPath) await writeFile(pdfPath, `${status}-pdf`);
   await insertQuotation({ id, number, status, pdfPath, createdAt: at, updatedAt: at, accessTokenExpiresAt: at });
-  await db().insertInto("StatusHistory").values({ id: newId(), quotationId: id, toStatus: status, createdAt: at }).execute();
+  insert("StatusHistory", { id: newId(), quotationId: id, toStatus: status, createdAt: at });
   return { id, pdfPath };
 }
 
@@ -112,7 +114,7 @@ describe("quotation PII retention", () => {
     expect(report.deletedQuotations).toBe(3);
     for (const q of [aged, agedDelivered, agedCancelled]) expect(await findQuotation(q.id)).toBeNull();
     const left = async (table: "QuotationItem" | "StatusHistory", quotationId: string) =>
-      (await db().selectFrom(table).select("id").where("quotationId", "=", quotationId).execute()).length;
+      all(sql`SELECT "id" FROM ${sql.id(table)} WHERE "quotationId" = ${quotationId}`).length;
     expect(await left("QuotationItem", aged.id)).toBe(0);
     expect(await left("StatusHistory", aged.id)).toBe(0);
     expect(await findModel(exclusive.id)).toBeNull();
@@ -130,7 +132,7 @@ describe("quotation PII retention", () => {
     }
 
     // The shared model survives, now only on the fresh quotation.
-    const sharedItems = await db().selectFrom("QuotationItem").select("quotationId").where("modelId", "=", shared.id).execute();
+    const sharedItems = all(sql`SELECT "quotationId" FROM "QuotationItem" WHERE "modelId" = ${shared.id}`);
     expect(sharedItems).toEqual([{ quotationId: fresh.id }]);
     await expect(readFile(shared.storedPath, "utf8")).resolves.toBe("shared-model");
     await expect(readFile(shared.thumbPath, "utf8")).resolves.toBe("shared-model-thumb");
@@ -154,14 +156,14 @@ describe("stale upload fence", () => {
     const race = await files(raceId, "race");
     const orphan = await files(orphanId, "orphan");
     const quotation = await insertQuotation();
-    const slice = (await db().insertInto("SliceResult").values({
+    const slice = insertReturning<{ id: string }>("SliceResult", {
       id: newId(), attemptId: newId(), fileHash: "f".repeat(64), settingsKey: newId(), settingsJson: "{}", slicerVersion: "t",
-    }).returning("id").executeTakeFirstOrThrow()).id;
+    }).id;
 
-    // Call 1 builds the stale scan; call 2 builds the race model's delete,
-    // after the scan ran. Checkout attaches it right there.
-    notQuoted.hook = (call) => {
-      if (call !== 2) return;
+    // The stale scan has run; checkout attaches the race model just before
+    // the sweep's delete of it.
+    notQuoted.hook = (_call, query) => {
+      if (!query.params.includes(raceId)) return;
       rawDatabase().exec(`INSERT INTO "QuotationItem" ("id", "quotationId", "modelId", "sliceResultId", "material", "colour",
           "layerHeightUm", "infillPct", "supports", "quantity", "unitGrams", "unitPrintSeconds", "materialPaise",
           "electricityPaise", "maintenancePaise", "subtotalPaise")
@@ -170,7 +172,7 @@ describe("stale upload fence", () => {
 
     await runRetention(log, { ...POLICY, uploadRetentionHours: 24 });
 
-    expect(notQuoted.calls).toBeGreaterThanOrEqual(2);
+    expect(notQuoted.calls).toBeGreaterThanOrEqual(1);
     expect(await findModel(raceId)).not.toBeNull();
     await expect(readFile(race.storedPath, "utf8")).resolves.toBe("race-model");
     await expect(readFile(race.thumbPath, "utf8")).resolves.toBe("race-thumb");

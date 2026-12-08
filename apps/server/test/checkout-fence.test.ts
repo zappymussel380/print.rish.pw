@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "bun:test";
 import { vi } from "@print/shared/test-vi";
-import { db, findSlice } from "@print/db";
+import { findSlice, get, sql } from "@print/db";
 import { insertModel, insertSlice, useTestDatabase } from "@print/db/testing";
 import { DEFAULT_MODEL_CONFIG } from "@print/shared";
 const __actual = [
@@ -97,7 +97,7 @@ describe("checkout single-use database fence", () => {
       error: { code: "MODEL_ALREADY_SUBMITTED" },
     });
     const count = async (table: "Quotation" | "QuotationItem" | "StatusHistory") =>
-      Number((await db().selectFrom(table).select((eb) => eb.fn.countAll<number>().as("n")).executeTakeFirstOrThrow()).n);
+      Number(get<{ n: number }>(sql`SELECT count(*) AS "n" FROM ${sql.id(table)}`)?.n);
     expect(await count("Quotation")).toBe(1);
     expect(await count("QuotationItem")).toBe(1);
     expect(await count("StatusHistory")).toBe(1);
