@@ -17,8 +17,6 @@ const nextConfig: NextConfig = {
   transpilePackages: ["@print/shared", "@print/db", "@print/geometry", "@print/server"],
   poweredByHeader: false,
   experimental: {
-    // three.js and react-pdf are large; keep them out of the server bundle graph
-    // where possible.
     optimizePackageImports: ["lucide-react"],
     // `pnpm dev` only: /api is rewritten to the Bun API server below, and a
     // proxied body is truncated at 10MB by default, which would cut model
@@ -32,7 +30,7 @@ const nextConfig: NextConfig = {
     if (process.env.NODE_ENV !== "development") return [];
     const api = process.env.API_DEV_ORIGIN ?? "http://127.0.0.1:3001";
     // Everything apps/server renders, so `pnpm dev` behaves like nginx.
-    const served = ["/api/:path*", "/assets/:path*", "/", "/pricing", "/materials", "/faq", "/contact", "/find-models", "/recent-prints", "/quotation/:path*", "/admin/login"];
+    const served = ["/api/:path*", "/assets/:path*", "/", "/pricing", "/materials", "/faq", "/contact", "/find-models", "/recent-prints", "/quote", "/quote/details", "/quotation/:path*", "/admin/login"];
     return served.map((source) => ({ source, destination: `${api}${source}` }));
   },
   async headers() {

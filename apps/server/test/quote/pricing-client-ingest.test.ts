@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { CATALOG, DEFAULT_MODEL_CONFIG, settingsKey } from "@print/shared";
-import { computePricing } from "@/lib/pricing-client";
-import { type QuoteModel, sliceCacheKey } from "@/lib/quote-store";
+import { computePricing } from "../../client/quote/pricing";
+import { type QuoteModel, sliceCacheKey } from "../../client/quote/store";
 
 const READY_ID = "11111111-1111-4111-8111-111111111111";
 

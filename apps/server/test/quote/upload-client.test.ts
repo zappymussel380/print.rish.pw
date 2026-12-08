@@ -7,7 +7,7 @@ import {
   uploadModel,
   uploadQueueMessage,
   UploadClientError,
-} from "@/lib/upload-client";
+} from "../../client/quote/upload-client";
 
 class FakeXmlHttpRequest {
   static response = { status: 202, body: "" };
