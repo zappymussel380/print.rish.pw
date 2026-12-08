@@ -17,7 +17,7 @@ function contrast(a: string, b: string): number {
 
 // The page's own tokens, read from the stylesheet so a palette change there
 // re-checks every accent.
-const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
+const css = readFileSync(new URL("../public/site.css", import.meta.url), "utf8");
 const token = (block: string, name: string) => {
   const hex = new RegExp(`${block.replace(/[[\]"]/g, "\\$&")}\\s*\\{[^}]*--${name}:\\s*(#[0-9a-f]{6})`, "i").exec(css)?.[1];
   if (!hex) throw new Error(`no --${name} in ${block}`);

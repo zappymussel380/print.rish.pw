@@ -2,6 +2,7 @@
 import { serveAsset } from "./assets";
 import { html } from "./html";
 import { pageIntro, renderPage } from "./layout";
+import { adminPage, isAdminPath } from "./admin";
 import { adminLoginPage, quotationPage } from "./private";
 import { publicPages } from "./public";
 import { quoteDetailsPage, quotePage } from "./quote";
@@ -13,6 +14,7 @@ export function matchPage(pathname: string): PageHandler | null {
   const page = publicPages[pathname];
   if (page) return (request) => page(request, pathname);
   if (pathname === "/admin/login") return (request) => adminLoginPage(request, pathname);
+  if (isAdminPath(pathname)) return async (request) => (await adminPage(request, pathname)) ?? notFoundPage(pathname);
   if (pathname === "/quote") return (request) => quotePage(request, pathname);
   if (pathname === "/quote/details") return (request) => quoteDetailsPage(request, pathname);
   const quotation = /^\/quotation\/([^/]+)\/?$/.exec(pathname);

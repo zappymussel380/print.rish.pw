@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { KEEP_PNG_UNDER_BYTES, SHOWCASE_MAX_EDGE_PX, fitWithin, needsReencode } from "@/lib/shrink-photo";
+import { KEEP_PNG_UNDER_BYTES, SHOWCASE_MAX_EDGE_PX, fitWithin, needsReencode } from "@/client/admin/shrink-photo";
 
 describe("fitWithin", () => {
   it("scales a portrait phone photo to the max edge, keeping the aspect ratio", () => {

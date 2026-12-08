@@ -340,11 +340,21 @@ jobs:
             echo "$code  $asset"
             [ "$code" = "200" ] || { echo "expected 200 for $asset" >&2; exit 1; }
           done
-          # Still the Next app.
-          admin=$(docker run --rm --network "$net" curlimages/curl:8.11.1 \
-            -s -o /dev/null -w '%{http_code}' "http://web:3000/admin")
-          echo "$admin  /admin (admin gate)"
-          [ "$admin" = "307" ] || { echo "admin gate did not redirect" >&2; exit 1; }
+          # The admin pages send a signed-out visitor to the sign-in page.
+          for path in /admin /admin/settings; do
+            admin=$(docker run --rm --network "$net" curlimages/curl:8.11.1 \
+              -s -o /dev/null -w '%{http_code} %{redirect_url}' "http://api:3001${path}")
+            echo "$admin  $path (admin gate)"
+            case "$admin" in
+              "307 "*/admin/login*) ;;
+              *) echo "admin gate did not redirect $path" >&2; exit 1 ;;
+            esac
+          done
+          # Still the Next app until P6.
+          code=$(docker run --rm --network "$net" curlimages/curl:8.11.1 \
+            -s -o /dev/null -w '%{http_code}' "http://web:3000/favicon.ico")
+          echo "$code  /favicon.ico (web)"
+          [ "$code" = "200" ] || { echo "expected 200 for /favicon.ico from web" >&2; exit 1; }
 
       - name: Slice a real model through the queue
         # No STUB_SLICER: this is OrcaSlicer, in the worker image, under the
