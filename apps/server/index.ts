@@ -1,7 +1,6 @@
 /**
- * The Bun server: every /api/* route, the server-rendered public pages
- * (./pages) and their /assets/. The compose nginx sends those paths here and
- * the rest (the quote builder, the admin dashboard) to Next.
+ * The Bun server: every /api/* route, every server-rendered page (./pages)
+ * and their /assets/. The compose nginx sends every request here.
  */
 import { closeDatabase } from "@print/db";
 import { logger } from "./lib/logger";

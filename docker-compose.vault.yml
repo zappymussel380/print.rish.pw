@@ -21,12 +21,6 @@ services:
         source: ${PRINT_PDF_DIR:?Set PRINT_PDF_DIR to the vault PDF directory}
         target: /data/pdfs
 
-  web:
-    volumes:
-      - type: bind
-        source: ${PRINT_DB_DIR:?Set PRINT_DB_DIR to the vault SQLite directory}
-        target: /data/db
-
   worker:
     volumes:
       - type: bind

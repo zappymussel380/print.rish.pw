@@ -1,7 +1,7 @@
 /**
  * The line icons the server-rendered pages use, from Lucide
- * (https://lucide.dev, ISC licence) — the same set the React pages import from
- * lucide-react, copied as SVG bodies so no icon package ships.
+ * (https://lucide.dev, ISC licence), copied as SVG bodies so no icon package
+ * ships.
  */
 import { html, raw, type SafeHtml } from "./html";
 

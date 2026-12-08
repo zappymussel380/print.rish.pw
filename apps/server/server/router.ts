@@ -1,8 +1,7 @@
 /**
  * Request dispatch: /api/* matches a route from ./routes, runs its handler
  * inside the request context (cookies) and gates /api/admin; any other path is
- * a page from ../pages. Both get the security headers Next's proxy.ts and
- * next.config.ts used to add.
+ * a page from ../pages. Both get the same security headers.
  */
 import { ADMIN_AUDIENCE, TOKEN_ISSUER, adminCookieName } from "@print/shared/session-constants";
 import { verifyJwt } from "../lib/jwt";
@@ -13,7 +12,6 @@ import { routes } from "./routes";
 
 // Each route types its own params ({ id }, { number }, ...); the router fills
 // them from the matched [segments], so the shape is checked per route.
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Handler = (request: Request, context: { params: Promise<any> }) => Promise<Response> | Response;
 export type RouteModule = Partial<Record<"GET" | "POST" | "PUT" | "PATCH" | "DELETE", Handler>>;
 
@@ -67,8 +65,8 @@ async function isAdminRequest(request: Request): Promise<boolean> {
 }
 
 function contentSecurityPolicy(): string {
-  // Same policy the Next proxy applied, minus its script nonce: the pages
-  // served here load every script from /assets/ and inline none.
+  // No script nonce is needed: the pages load every script from /assets/ and
+  // inline none.
   const frameSrc = process.env.GOOGLE_MAPS_EMBED_URL ? "https://www.google.com" : "'none'";
   return [
     "default-src 'self'",

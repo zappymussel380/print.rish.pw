@@ -1,13 +1,13 @@
 # Database
 
 One SQLite file (`/data/db/print.sqlite`, WAL mode) on a Docker volume shared
-by the api, web and worker containers on the same host. There is no database server,
+by the api and worker containers on the same host. There is no database server,
 and no Redis: the job queue and the short-lived keys (rate limits, locks,
 storage reservations, caches, the worker heartbeat) are tables in the same file.
 
 Code reaches it through `@print/db` (`packages/db`): [Kysely](https://kysely.dev)
 for typed queries over Bun's built-in `bun:sqlite` (the API server, migrations,
-tests) or Node 24's `node:sqlite` (the Next pages and the worker bundle),
+tests) or Node 24's `node:sqlite` (the worker bundle),
 with the table types hand-written in
 [`packages/db/src/schema.ts`](../packages/db/src/schema.ts) and the schema in
 [`packages/db/migrations/`](../packages/db/migrations/).
@@ -73,7 +73,7 @@ docker compose run --rm migrate                        # production / compose
 
 Production does not migrate from a serving process. The `migrate` service (the
 server image's `migrate` target: Bun running `packages/db/src/cli.ts` over the
-`.sql` files, no network) runs first, and api, web and worker start only after
+`.sql` files, no network) runs first, and api and worker start only after
 it exits successfully.
 
 ## Concurrency
@@ -99,10 +99,10 @@ enforced inside the claim. `packages/db/src/kv.ts` replaces the Redis keys
 
 `docker compose run --rm -T --no-deps migrate backup > print-$(date +%F).sqlite`
 writes a consistent snapshot (`VACUUM INTO`) while the site keeps running.
-Restore with api, web and worker stopped:
+Restore with api and worker stopped:
 
 ```bash
-docker compose stop api web worker
+docker compose stop api worker
 docker compose run --rm -T --no-deps migrate restore < print-2026-12-07.sqlite
 docker compose up -d
 ```
@@ -113,8 +113,8 @@ The admin dashboard's settings backup is unchanged (JSON, settings only).
 ## Moving from PostgreSQL (one time, December 2026)
 
 Installs older than the SQLite release kept their data in the `pgdata` volume.
-`update.sh` (and a re-run of `install.sh`) do the move automatically: stop web
-and worker, export every application table with
+`update.sh` (and a re-run of `install.sh`) do the move automatically: stop the
+app services, export every application table with
 [`scripts/pg-export.sh`](../scripts/pg-export.sh), create the SQLite schema, and
 import with the migrate image's `pg-import` mode, which writes everything in one transaction, reads
 every row back and compares it column by column, and checks foreign keys before

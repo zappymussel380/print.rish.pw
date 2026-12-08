@@ -1,6 +1,6 @@
 /**
  * The page shell shared by every server-rendered page: <head>, skip link,
- * header, footer. Mirrors apps/web/app/layout.tsx and components/shell/*.
+ * header, footer.
  */
 import { accentCss, listJoin, materialFamily, MATERIAL_IDS, splitBrand } from "@print/shared";
 import { getCatalogAvailability } from "../lib/catalog-availability";
@@ -32,7 +32,7 @@ export interface PageOptions {
   status?: number;
 }
 
-/** The site-wide description (apps/web layout's generateMetadata). */
+/** The site-wide description. */
 async function defaultDescription(): Promise<string> {
   const [availability, { catalog }] = await Promise.all([getCatalogAvailability(), getPricing()]);
   const families = [...new Set(MATERIAL_IDS.filter((m) => availability.materials[m]).map(materialFamily))];

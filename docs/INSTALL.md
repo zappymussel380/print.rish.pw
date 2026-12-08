@@ -4,7 +4,7 @@
 
 - Node.js 24 or newer, Bun 1.4 (<https://bun.sh>), and pnpm 11 (`corepack enable`)
 - Docker and Docker Compose v2 for the hardened slicing worker (optional for UI/API work)
-- The hardened worker container for real slicing; UI/API work can run web-only
+- The hardened worker container for real slicing; UI/API work can run without it
 
 ## 1. Install dependencies
 
@@ -18,13 +18,13 @@ There is no database service to start: the app uses one SQLite file, created by
 the migrate step below. Pick a path outside the repository's tracked files, for
 example `./.data/print.sqlite` (git-ignored).
 
-## 3. Configure the web app
+## 3. Configure the server
 
-Next loads environment files from `apps/web`, so create
-`apps/web/.env.local` for local web development:
+Bun reads `.env.local` from its working directory, so create
+`apps/server/.env.local`:
 
 ```dotenv
-APP_ORIGIN=http://localhost:3000
+APP_ORIGIN=http://localhost:3001
 DATABASE_PATH=/absolute/path/to/print.rish.pw/.data/print.sqlite
 SESSION_SECRET=<output-of-openssl-rand-hex-32>
 ADMIN_PASSWORD_HASH=<single-dollar-bcrypt-hash>
@@ -39,7 +39,7 @@ pnpm --filter @print/server hash-password
 
 The password helper requires at least 12 characters and at most 72 UTF-8 bytes.
 Do not double `$` in
-`apps/web/.env.local`; doubling is only needed for the production Compose
+`apps/server/.env.local`; doubling is only needed for the production Compose
 `.env` interpolation path. `APP_ORIGIN` must be local HTTP or CSRF and cookie
 behavior will not match the development URL.
 
@@ -54,20 +54,18 @@ DATABASE_PATH=$PWD/.data/print.sqlite pnpm db:migrate
 Schema changes are new numbered files in `packages/db/migrations/`; see
 [DATABASE.md](DATABASE.md#migrations).
 
-## 5. Run web-only development
+## 5. Run the server
 
-The API is a separate Bun server; the Next dev server forwards `/api` to it, so
-the browser still sees one origin. Bun reads `.env.local` from its working
-directory, so give the API the same settings:
+One Bun process serves every page and the API (`PORT` overrides 3001). The
+client modules are bundled in memory at startup, so `--watch` picks up page,
+style and script changes on restart.
 
 ```bash
-cp apps/web/.env.local apps/server/.env.local
-pnpm --filter @print/server dev   # API on :3001 (API_DEV_ORIGIN overrides)
-pnpm --filter @print/web dev      # pages on :3000
+pnpm --filter @print/server dev
 ```
 
-- App: <http://localhost:3000>
-- Admin: <http://localhost:3000/admin>
+- App: <http://localhost:3001>
+- Admin: <http://localhost:3001/admin>
 
 Uploads and UI/API work without Orca, but slice jobs stay queued. Do not run the
 worker casually under your login: it fails closed when it cannot isolate Orca
@@ -96,7 +94,6 @@ pnpm build
 pnpm test
 pnpm typecheck
 pnpm audit
-pnpm --filter @print/db studio
 pnpm --filter @print/server hash-password
 ```
 

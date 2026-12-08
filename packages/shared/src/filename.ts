@@ -47,7 +47,6 @@ export function sanitizeOriginalName(raw: string): string {
   const cleaned = base
     .normalize("NFC")
     // Control chars, zero-width chars and bidi override marks.
-    // eslint-disable-next-line no-control-regex
     .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e]/g, "")
     .replace(/\s+/g, " ")
     .trim();

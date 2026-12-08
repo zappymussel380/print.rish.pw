@@ -10,7 +10,7 @@ Production secrets have no usable defaults and are validated before startup.
 | `APP_ORIGIN` | production | local HTTP origin | Exact public origin used for CSRF, cookies, CSP/HSTS, and generated links. Production requires HTTPS and no path/query. |
 | `PROXY_BIND` | deployment | `127.0.0.1` | Host address for compose port 8080. Use only the private address reached by the public proxy; never `0.0.0.0`. |
 | `TRUSTED_PROXY_CIDR` | compose | none | Required exact transport source allowed to assert client IP/scheme. Accepts one IPv4 host (no prefix or `/32`) or unbracketed IPv6 host (no prefix or `/128`); startup rejects subnets, lists, hostnames, and invalid/config syntax. |
-| `DATABASE_PATH` | non-compose | `/data/db/print.sqlite` | The SQLite file shared by web and worker. Compose sets it; set it only for `pnpm dev` outside Docker. Must be an absolute path on a local filesystem. |
+| `DATABASE_PATH` | non-compose | `/data/db/print.sqlite` | The SQLite file shared by api and worker. Compose sets it; set it only for `pnpm dev` outside Docker. Must be an absolute path on a local filesystem. |
 
 The PostgreSQL and Redis variables (`POSTGRES_*`, `MIGRATION_DATABASE_URL`,
 `DATABASE_URL`, `WORKER_DATABASE_URL`, `REDIS_PASSWORD`, `REDIS_URL`) are no
@@ -44,7 +44,7 @@ to `$$`. The container receives the intended single-dollar value.
 | `GOOGLE_MAPS_EMBED_URL` | empty | Optional exact Google Maps HTTPS embed URL; enables Google in CSP `frame-src`. |
 | `RESEND_API_KEY` / `MAIL_TO` | none | Contact-form delivery through Resend, used until admin → Settings → Email is saved (which also offers SMTP and replaces all three). Without either, the contact page shows WhatsApp and the shop's details instead of a form. Messages contain the submitted name, email, subject, and message. |
 | `CONTACT_FROM` | `print.rish.pw <contact@rish.pw>` | Verified Resend sender (until admin → Settings → Email is saved). |
-| `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | empty | Both enable order notifications containing customer/order details and static, PII-free operator alerts. These remain web-only secrets. |
+| `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | empty | Both enable order notifications containing customer/order details and static, PII-free operator alerts. These remain api-only secrets. |
 | `TELEGRAM_MESSAGE_THREAD_ID` | empty | Optional positive Telegram forum topic ID. |
 | `SHIPROCKET_EMAIL` / `SHIPROCKET_PASSWORD` | none | Optional API-user credentials for shipping estimates; do not use the dashboard login. Used until admin → Shipping is saved, which then replaces all three. Without either, the quote page has no shipping estimator. |
 | `SHIPROCKET_PICKUP_PINCODE` | `781001` | Workshop origin pincode (until admin → Shipping is saved). |
@@ -99,10 +99,10 @@ not deployment tuning knobs.
 
 - `migrate`: only `DATABASE_PATH` and the `db` volume, no network; exits after
   applying migrations.
-- `web`: explicit allowlist of the database path, session/admin and configured
-  provider secrets, and web quota settings.
+- `api`: explicit allowlist of the database path, storage paths,
+  session/admin and configured provider secrets, and upload quota settings.
 - `worker`: the database path, storage paths, and worker knobs only. It
-  receives no session/admin/provider secrets and has no network at all. Heartbeat alerting is observed and sent by web. Each Orca process
+  receives no session/admin/provider secrets and has no network at all. Heartbeat alerting is observed and sent by api. Each Orca process
   gets a private model copy and a minimal explicit, credential-free environment
   containing only process basics such as `PATH`, locale, `HOME`, and
   `XDG_RUNTIME_DIR`. Compose CPU, memory, and PID limits apply to the whole

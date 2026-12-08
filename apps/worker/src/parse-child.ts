@@ -14,8 +14,8 @@ import { prepareUploadModels } from "./upload-prepare.js";
 
 /** Untrusted half of upload parsing. The orchestrator spawns this file as a
  * separate process under a throwaway uid with `choom -n 1000`, so a hostile or
- * pathological model can only take down this child: the event loop, BullMQ
- * locks, and the worker heartbeat stay live, and the cgroup OOM killer prefers
+ * pathological model can only take down this child: the event loop, job
+ * leases, and the worker heartbeat stay live, and the cgroup OOM killer prefers
  * this process tree over the orchestrator. Everything printed to stdout and
  * every file written to outDir is re-validated by the parent. */
 

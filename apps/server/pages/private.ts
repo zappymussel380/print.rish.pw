@@ -1,5 +1,5 @@
 /**
- * The two non-marketing pages that left Next in P3: the quotation
+ * The two non-marketing pages outside the admin: the quotation
  * confirmation (private, cookie- or link-gated) and the admin sign-in form.
  * Both are noindex and served private/no-store by the router.
  */

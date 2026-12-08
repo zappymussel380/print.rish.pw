@@ -265,7 +265,7 @@ postgres_cutover() {
   [ -n "$vol" ] || return 0
 
   head_line "Moving your data from PostgreSQL to SQLite (one time)"
-  dc stop api web worker >/dev/null 2>&1 || true
+  dc stop api web worker >/dev/null 2>&1 || true  # web: versions before the Bun server
   pg=$(docker ps -q --filter label=com.docker.compose.project=print \
     --filter label=com.docker.compose.service=postgres | head -n1)
   if [ -z "$pg" ]; then
@@ -295,26 +295,29 @@ postgres_cutover() {
   ok "Data moved to SQLite (the old PostgreSQL volume $vol is kept, untouched)"
 }
 
-# Waits until api, web and worker report healthy and the API answers through
+# Waits until every app service reports healthy and the API answers through
 # the stack.
 wait_healthy() {
-  local timeout="${1:-300}" waited=0 api web worker health_url=http://api:3001/api/health has_api=1
-  # A rollback to a version from before the API split has no api service; its
-  # web served /api itself.
-  dc config --services 2>/dev/null | grep -qx api || { has_api=0; health_url=http://web:3000/api/health; }
+  local timeout="${1:-300}" waited=0 api web worker health_url=http://api:3001/api/health has_api=1 has_web=0 services
+  services=$(dc config --services 2>/dev/null)
+  # A rollback can land on an older layout: before the API split there is no
+  # api service (web served /api itself); before the single Bun server there is
+  # also a Next.js web service to wait for.
+  grep -qx api <<<"$services" || { has_api=0; health_url=http://web:3000/api/health; }
+  grep -qx web <<<"$services" && has_web=1
   printf '  waiting for the site to come up '
   while true; do
-    api=healthy
+    api=healthy; web=healthy
     [ "$has_api" = 1 ] && api=$(docker inspect -f '{{.State.Health.Status}}' "$(dc ps -q api 2>/dev/null)" 2>/dev/null || echo starting)
-    web=$(docker inspect -f '{{.State.Health.Status}}' "$(dc ps -q web 2>/dev/null)" 2>/dev/null || echo starting)
+    [ "$has_web" = 1 ] && web=$(docker inspect -f '{{.State.Health.Status}}' "$(dc ps -q web 2>/dev/null)" 2>/dev/null || echo starting)
     worker=$(docker inspect -f '{{.State.Health.Status}}' "$(dc ps -q worker 2>/dev/null)" 2>/dev/null || echo starting)
     if [ "$api" = healthy ] && [ "$web" = healthy ] && [ "$worker" = healthy ] \
       && dc exec -T proxy wget -qO- "$health_url" 2>/dev/null | grep -q '"ok":true'; then
       echo; ok "Site is up"; return 0
     fi
     if [ "$waited" -ge "$timeout" ]; then
-      echo; err "The site did not come up within ${timeout}s (api: $api, web: $web, worker: $worker)."
-      hint "See what went wrong with: cd $ROOT_DIR && docker compose logs --tail 80 migrate api web worker"
+      echo; err "The site did not come up within ${timeout}s (api: $api, worker: $worker$([ "$has_web" = 1 ] && echo ", web: $web"))."
+      hint "See what went wrong with: cd $ROOT_DIR && docker compose logs --tail 80 migrate api worker"
       return 1
     fi
     printf '.'; sleep 5; waited=$((waited + 5))

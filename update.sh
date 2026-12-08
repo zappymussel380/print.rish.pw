@@ -23,6 +23,8 @@ ENV_FILE="$ROOT_DIR/.env"
 BACKUP_DIR="$ROOT_DIR/backups"
 KEEP_BACKUPS=5
 STATE_FILE="$ROOT_DIR/.selfhost/last-update"
+# web is the Next.js image of versions before the single Bun server; it is
+# still tagged (when present) so --rollback can go back to one of them.
 SERVICES_BUILT=(api web worker migrate)
 
 YES=0; REBUILD=0; FULL=0; ROLLBACK=0; AFTER_PULL=0
@@ -157,7 +159,7 @@ stage_apply() {
   fi
 
   head_line "Restarting"
-  # migrate runs first (web and worker depend on it), applying any new
+  # migrate runs first (api and worker depend on it), applying any new
   # database migrations before the new code starts. `up` itself fails when a
   # container a dependency waits on turns unhealthy — that is the same verdict
   # as a failed health check, and must reach the rollback below, not end here.
@@ -194,9 +196,10 @@ rollback() {
   sha=$(git -C "$ROOT_DIR" rev-parse --short "$prev")
   head_line "Rolling back to $sha"
   for svc in "${SERVICES_BUILT[@]}"; do
-    # Versions from before the API split have no api image; their compose file
-    # has no api service either, and `up --remove-orphans` stops the new one.
-    [ "$svc" = api ] && ! docker image inspect "print-api:rollback-$sha" >/dev/null 2>&1 && continue
+    # Versions from before the API split have no api image, and versions from
+    # after the Next.js app was removed have no web image; their compose files
+    # lack the service too, and `up --remove-orphans` stops the extra one.
+    case "$svc" in api|web) docker image inspect "print-$svc:rollback-$sha" >/dev/null 2>&1 || continue ;; esac
     docker image inspect "print-$svc:rollback-$sha" >/dev/null 2>&1 \
       || die "The saved images for $sha are gone (print-$svc:rollback-$sha); can't roll back automatically."
   done
@@ -220,7 +223,7 @@ rollback() {
     say "  If the site misbehaves, restore the backup taken just before the update:"
     case "$backup" in
       *.pgdump) say "    cd $ROOT_DIR && docker compose exec -T postgres pg_restore -U ${CFG[POSTGRES_USER]} -d ${CFG[POSTGRES_DB]} --clean --if-exists < $backup" ;;
-      *) say "    cd $ROOT_DIR && docker compose stop api web worker && docker compose run --rm -T --no-deps migrate restore < $backup && docker compose up -d" ;;
+      *) say "    cd $ROOT_DIR && docker compose stop api worker && docker compose run --rm -T --no-deps migrate restore < $backup && docker compose up -d" ;;
     esac
   fi
 }

@@ -201,7 +201,7 @@ async function runChild(
       cwd,
       detached: true,
       // Minimal, explicit environment — never process.env: the orchestrator
-      // holds DB/Redis credentials and the child parses untrusted uploads.
+      // holds the database path and secrets, and the child parses untrusted uploads.
       env: {
         PATH: process.env.PATH ?? "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
         LANG: process.env.LANG ?? "en_US.UTF-8",
@@ -231,7 +231,6 @@ async function runChild(
 
     let finished = false;
     let timedOut = false;
-    // eslint-disable-next-line prefer-const
     let timer: ReturnType<typeof setTimeout> | undefined;
     const finish = async (code: number | null, signal: NodeJS.Signals | null) => {
       if (finished) return;

@@ -17,9 +17,9 @@
  *
  * `origin` is the value sent as the Origin header and must equal the stack's
  * APP_ORIGIN, or the mutation origin check rejects the upload. It defaults to
- * `baseUrl` and only differs where the two legitimately diverge: the web image
+ * `baseUrl` and only differs where the two legitimately diverge: the server
  * requires APP_ORIGIN to be https, while inside a compose network the container
- * is reached over plain http, so CI addresses http://web:3000 while presenting
+ * is reached over plain http, so CI addresses http://api:3001 while presenting
  * the configured https origin.
  *
  * `fixture` accepts a binary STL or a STEP file; the upload name and content

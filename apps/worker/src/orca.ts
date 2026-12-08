@@ -57,7 +57,6 @@ export function parseOrcaProgressLine(line: string): OrcaProgress | null {
     if (typeof value.total_percent !== "number" || !Number.isFinite(value.total_percent)) return null;
     const message =
       typeof value.message === "string"
-        // eslint-disable-next-line no-control-regex
         ? value.message.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 120)
         : "Slicing model";
     return {
@@ -140,7 +139,7 @@ export function orcaCommand(
  * directory (`cwd`).
  *
  * Minimal and explicit — never `...process.env`: the worker's own environment
- * holds DB/Redis credentials, and Orca parses untrusted uploads, so a slicer
+ * holds the database path and mail/API secrets, and Orca parses untrusted uploads, so a slicer
  * exploit must find nothing to exfiltrate. Everything Orca needs beyond this
  * (datadir, profiles, output dir) travels as CLI args.
  *
@@ -160,8 +159,7 @@ export function orcaChildEnv(cwd: string): NodeJS.ProcessEnv {
     LC_ALL: process.env.LC_ALL ?? "en_US.UTF-8",
     XDG_RUNTIME_DIR: join(cwd, "xdg"),
     TMPDIR: join(cwd, "tmp"),
-    // Not sensitive, and Next's ProcessEnv augmentation marks it required
-    // wherever the web tsconfig typechecks these worker sources.
+    // Not sensitive.
     NODE_ENV: process.env.NODE_ENV,
   };
 }
@@ -231,7 +229,6 @@ async function runOrca(
     let timedOut = false;
     // Declared before `finish` because that callback can run before the timer
     // is armed (for example, on an immediate child-process error).
-    // eslint-disable-next-line prefer-const
     let timer: ReturnType<typeof setTimeout> | undefined;
     const finish = async (code: number | null, signal: NodeJS.Signals | null = null) => {
       if (finished) return;
@@ -638,7 +635,6 @@ async function readOrcaResult(workDir: string): Promise<Record<string, unknown> 
 }
 
 function cleanChildMessage(value: string, maxLength: number): string {
-  // eslint-disable-next-line no-control-regex
   return value.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, maxLength);
 }
 

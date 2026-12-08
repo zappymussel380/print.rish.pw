@@ -8,7 +8,7 @@ sensitive even when model files have expired.
 
 Snapshot the database through a same-directory temporary file, publishing it by
 atomic rename only after the snapshot succeeds and is non-empty. `backup` uses
-`VACUUM INTO`, which is consistent while web and worker keep running:
+`VACUUM INTO`, which is consistent while api and worker keep running:
 
 ```bash
 (
@@ -37,7 +37,7 @@ PDFs, and model files; an untested backup is unverified.
 
 A complete point-in-time set contains the SQLite snapshot, `uploads.tar.gz`,
 `pdfs.tar.gz`, and a checksum manifest. A database-only snapshot is incomplete.
-Quiesce writes by stopping proxy, web, and worker; create all three artifacts
+Quiesce writes by stopping proxy, api, and worker; create all three artifacts
 in that window, then restart the services immediately. The transfer commands in
 [STORAGE_VAULT_LXC.md](STORAGE_VAULT_LXC.md#6-move-data-from-the-current-lxc)
 show the archive shape. Publish artifacts only after non-empty checks,
@@ -174,15 +174,15 @@ docker compose ps
 docker compose logs migrate
 ```
 
-The short-lived migration service applies reviewed SQL and re-provisions web
-and worker grants before either starts. Treat destructive/irreversible
+The short-lived migration service applies reviewed SQL before api or worker
+starts. Treat destructive/irreversible
 migrations as a release decision; checking out old code does not reverse data
 changes.
 
 Pinned image digests, pnpm dependencies, Actions, CodeQL, and Trivy are tracked
 by CI/Dependabot. Builds use pinned pnpm 11 and reject dependency releases less
 than 24 hours old; review any exception instead of disabling that policy.
-Release checks should also scan the final web, migration, and worker images,
+Release checks should also scan the final server, migration, and worker images,
 including advisories without a current fix, because base-image tools are not
 visible in a lockfile-only scan. The fix-available CI gate is actionable but
 does not imply that the all-advisory report is empty. Review updates and rerun
@@ -196,7 +196,7 @@ tests/build/smoke slicing before deployment.
   alert when Telegram is configured. Repeats are capped to one per 15 minutes
   and report the number suppressed; recovery resets the outage timer.
 - The worker refreshes `worker:heartbeat` (a `kv` row with a 30 s expiry) every
-  10 s; its container health check reads the same row. The web service observes
+  10 s; its container health check reads the same row. The api service observes
   it so the network-less worker and untrusted Orca child receive neither
   Telegram credentials nor an internet route.
 - When Telegram is configured, unexpected checkout exceptions, checkout
@@ -213,7 +213,7 @@ tests/build/smoke slicing before deployment.
   introduce sensitive data.
 
 ```bash
-docker compose logs -f api web worker migrate
+docker compose logs -f api worker migrate
 ```
 
 ## Rotating access credentials
@@ -224,7 +224,7 @@ Admin password:
 pnpm --filter @print/server hash-password
 ```
 
-Put the doubled-dollar hash in production `.env` and recreate web. Changing the
+Put the doubled-dollar hash in production `.env` and recreate api. Changing the
 hash does **not** revoke already-issued 12-hour admin JWTs. For emergency global
 revocation also rotate `SESSION_SECRET`; this invalidates admin sessions,
 anonymous quote sessions, and shipping estimate tokens. It does not revoke
@@ -242,7 +242,7 @@ volume's ownership and which containers mount it.
 | Upload is queued at 0 but not processing | Check `worker:heartbeat`, worker logs, and `docker compose ps worker`; the UI reports when the processor is offline. |
 | Upload returns `INGEST_QUEUE_FULL` | The bounded FIFO already has 25 outstanding uploads. Check worker health/latency and disk before raising capacity elsewhere; the bound is intentional. |
 | Admin login always fails after Compose edit | Bcrypt `$` was not doubled to `$$` in root `.env`. |
-| Web/worker wait indefinitely | Inspect the one-shot `migrate` exit/log. |
+| api/worker wait indefinitely | Inspect the one-shot `migrate` exit/log. |
 | Slice stays queued | Check worker health and pipeline/Orca version match. |
 | `SQLITE_BUSY` / `database is locked` in logs | A write transaction held the lock past the 5 s busy timeout. Look for a long-running admin export or backup at that moment; never place the `db` volume on a network filesystem. |
-| Web logs `attempt to write a readonly database` | A database sidecar (`print.sqlite-wal`/`-shm`) is not owned by uid 1001. Stop web and worker, `chown 1001:1001` the files in the `db` volume, start again. |
+| api logs `attempt to write a readonly database` | A database sidecar (`print.sqlite-wal`/`-shm`) is not owned by uid 1001. Stop api and worker, `chown 1001:1001` the files in the `db` volume, start again. |

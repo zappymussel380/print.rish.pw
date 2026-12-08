@@ -128,7 +128,7 @@ export async function POST(request: Request) {
   if (!config.live) return reasonError("NOT_CONFIGURED");
 
   // Authorise and rate-limit BEFORE reading the body: these are cheap (a cookie
-  // verify + one Redis op) and must gate the request so an unauthenticated or
+  // verify + one rate-limit write) and must gate the request so an unauthenticated or
   // over-limit caller can never push us into parsing an arbitrary JSON payload.
   const sessionId = await getQuoteSessionId();
   if (!sessionId) return jsonError(401, "NO_SESSION", "Start a quote first.");

@@ -300,9 +300,9 @@ async function ensureThumbnail(modelId: string, storedPath: string, format: stri
   }
 }
 
-// The web container (uid 1001) shares this SQLite file. Running as root, the
+// The api container (uid 1001) shares this SQLite file. Running as root, the
 // first open here may create the -wal/-shm sidecars root-owned, which would
-// lock the web out of writing. Open now and hand all three to the storage uid;
+// lock the api out of writing. Open now and hand all three to the storage uid;
 // they persist for as long as this process keeps its connection.
 await db().selectFrom("schema_migrations").select("name").limit(1).execute();
 if (runningAsRoot && databasePath() !== ":memory:") {

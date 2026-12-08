@@ -39,7 +39,7 @@ function appOrigin(): string {
   if (!raw && isProduction) throw new Error("Missing required environment variable APP_ORIGIN");
   let url: URL;
   try {
-    url = new URL(raw ?? "http://localhost:3000");
+    url = new URL(raw ?? "http://localhost:3001");
   } catch {
     throw new Error("APP_ORIGIN must be a valid absolute origin");
   }

@@ -13,7 +13,6 @@
   },
   "scripts": {
     "migrate": "bun src/cli.ts migrations",
-    "lint": "eslint . --max-warnings=0",
     "typecheck": "tsc --noEmit",
     "test": "bun test --isolate",
     "pg-import": "bun src/pg-import-cli.ts"

@@ -137,6 +137,13 @@ describe("assets", () => {
     expect(font.headers.get("content-type")).toBe("font/woff2");
   });
 
+  it("answers /favicon.ico with the SVG icon", async () => {
+    const response = await get("/favicon.ico");
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("image/svg+xml; charset=utf-8");
+    expect(await response.text()).toContain("<svg");
+  });
+
   it("404s an unknown asset", async () => {
     expect((await get("/assets/nope.js")).status).toBe(404);
   });

@@ -149,7 +149,6 @@ export async function insertProfile(
 
 /** The most recently written setting, as `{ key, value }`. Defaults to `any` so
  *  assertions can reach into the stored document without a cast per test. */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 export async function lastSavedSetting<T = any>(): Promise<{ key: string; value: T }> {
   const row = await db()
     .selectFrom("AppSetting")

@@ -12,8 +12,6 @@ services:
   proxy:
     image: nginx:alpine@sha256:54f2a904c251d5a34adf545a72d32515a15e08418dae0266e23be2e18c66fefa
     depends_on:
-      web:
-        condition: service_healthy
       api:
         condition: service_healthy
     ports:
@@ -58,7 +56,7 @@ services:
       - SETUID
     restart: unless-stopped
 
-  # Bun API server: every /api route. nginx sends /api/ here.
+  # Bun server: every page, /assets/ and /api route. nginx sends everything here.
   api:
     build:
       context: .
@@ -135,80 +133,6 @@ services:
     restart: unless-stopped
 
 
-  # Next.js pages. /api is the api service.
-  web:
-    build:
-      context: .
-      dockerfile: docker/web.Dockerfile
-      target: runner
-    environment:
-      # Explicit allowlist: never pass unrelated host settings here.
-      APP_ORIGIN: ${APP_ORIGIN:?Set APP_ORIGIN}
-      DATABASE_PATH: /data/db/print.sqlite
-      UPLOAD_DIR: /data/uploads
-      PDF_DIR: /data/pdfs
-      SESSION_SECRET: ${SESSION_SECRET:?Set SESSION_SECRET}
-      ADMIN_PASSWORD_HASH: ${ADMIN_PASSWORD_HASH:?Set ADMIN_PASSWORD_HASH}
-      WHATSAPP_NUMBER: ${WHATSAPP_NUMBER:-}
-      CONTACT_EMAIL: ${CONTACT_EMAIL:-}
-      GOOGLE_MAPS_EMBED_URL: ${GOOGLE_MAPS_EMBED_URL:-}
-      RESEND_API_KEY: ${RESEND_API_KEY:-}
-      MAIL_TO: ${MAIL_TO:-}
-      CONTACT_FROM: "${CONTACT_FROM:-print.rish.pw <contact@rish.pw>}"
-      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
-      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
-      TELEGRAM_MESSAGE_THREAD_ID: ${TELEGRAM_MESSAGE_THREAD_ID:-}
-      SHIPROCKET_EMAIL: ${SHIPROCKET_EMAIL:-}
-      SHIPROCKET_PASSWORD: ${SHIPROCKET_PASSWORD:-}
-      SHIPROCKET_PICKUP_PINCODE: ${SHIPROCKET_PICKUP_PINCODE:-781001}
-      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-300}
-      MAX_SESSION_UPLOAD_MB: ${MAX_SESSION_UPLOAD_MB:-900}
-      UPLOAD_WINDOW_MB: ${UPLOAD_WINDOW_MB:-900}
-      DOWNLOAD_WINDOW_MB: ${DOWNLOAD_WINDOW_MB:-1200}
-      STORAGE_RESERVE_MB: ${STORAGE_RESERVE_MB:-2048}
-      MAX_MODELS_PER_SESSION: ${MAX_MODELS_PER_SESSION:-20}
-      # The same retention the worker sweeps with, so admin and the FAQ show it
-      # until admin -> Settings -> File clean-up is saved.
-      UPLOAD_RETENTION_HOURS: ${UPLOAD_RETENTION_HOURS:-48}
-      FILE_RETENTION_DAYS: ${FILE_RETENTION_DAYS:-30}
-      QUOTATION_RETENTION_DAYS: ${QUOTATION_RETENTION_DAYS:-90}
-      LOG_LEVEL: ${LOG_LEVEL:-info}
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
-    volumes:
-      - db:/data/db
-    networks:
-      - edge
-    read_only: true
-    tmpfs:
-      - /tmp:rw,nosuid,nodev,noexec,size=256m,mode=1777
-    pids_limit: 256
-    mem_limit: 2g
-    memswap_limit: 2g
-    init: true
-    deploy:
-      resources:
-        limits:
-          cpus: "2"
-          memory: 2g
-          pids: 256
-    healthcheck:
-      test:
-        - CMD
-        - node
-        - -e
-        - "fetch('http://127.0.0.1:3000/favicon.ico').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"
-      interval: 15s
-      timeout: 5s
-      retries: 10
-      start_period: 40s
-    security_opt:
-      - no-new-privileges:true
-    cap_drop:
-      - ALL
-    restart: unless-stopped
-
   # Applies pending SQLite migrations to the shared db volume, then exits.
   migrate:
     build:
@@ -277,7 +201,7 @@ services:
       - uploads:/data/uploads
       - pdfs:/data/pdfs
     # The worker needs no network at all: the database is a file and Orca is a
-    # local process. The web reaches it only through the jobs table.
+    # local process. The api reaches it only through the jobs table.
     network_mode: none
     user: "0:0"
     read_only: true
@@ -336,7 +260,7 @@ services:
     restart: unless-stopped
 
 volumes:
-  # One SQLite file (WAL) shared by web and worker on this host. Never put it
+  # One SQLite file (WAL) shared by api and worker on this host. Never put it
   # on a network filesystem. The legacy pgdata volume is left in place by
   # upgrades (see docs/DATABASE.md) until the SQLite cut-over is proven.
   db:

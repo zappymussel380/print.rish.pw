@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Assert the proxy's per-route request-body policy, and which upstream (the
-# Next app or the Bun server) each kind of path is sent to.
+# Assert the proxy's per-route request-body policy, and that every path reaches
+# the Bun server.
 #
 # The server block caps bodies at 64k on purpose, and each route that legitimately
 # accepts more must opt in. A route that forgets to is not a syntax error and
@@ -31,8 +31,8 @@ docker network create --subnet "$SUBNET" "$NET" >/dev/null
 # Any response that is not nginx's own 413 proves the body reached the upstream.
 # The stub must not impose a limit of its own: nginx defaults to 1 MiB, which
 # would masquerade as the proxy rejecting a large-but-allowed body.
-docker run -d --name "stub-$$" --network "$NET" --network-alias web --network-alias api "$NGINX_IMAGE" \
-  sh -c 'printf "server{listen 3000;client_max_body_size 0;location /{add_header X-Upstream web always;return 204;}}server{listen 3001;client_max_body_size 0;location /{add_header X-Upstream api always;return 204;}}" > /etc/nginx/conf.d/default.conf; exec nginx -g "daemon off;"' >/dev/null
+docker run -d --name "stub-$$" --network "$NET" --network-alias api "$NGINX_IMAGE" \
+  sh -c 'printf "server{listen 3001;client_max_body_size 0;location /{add_header X-Upstream api always;return 204;}}" > /etc/nginx/conf.d/default.conf; exec nginx -g "daemon off;"' >/dev/null
 
 docker run -d --name "proxy-$$" --network "$NET" \
   -e TRUSTED_PROXY_CIDR="$CLIENT_IP/32" \
@@ -53,7 +53,7 @@ probe() { # container url
 
 ready=""
 for _ in $(seq 1 60); do
-  if probe "stub-$$" http://127.0.0.1:3000/ && probe "proxy-$$" http://127.0.0.1:8080/; then
+  if probe "stub-$$" http://127.0.0.1:3001/ && probe "proxy-$$" http://127.0.0.1:8080/; then
     ready=yes
     break
   fi
@@ -124,7 +124,7 @@ check /api/admin/backup 4096 pass
 check /api/admin/backup 20480 reject
 check /api/admin/backup-x 200 reject
 
-# route <path> <expected upstream: web|api>
+# route <path> <expected upstream>
 route() {
   local path="$1" expect="$2" got
   got=$(docker run --rm --network "$NET" --ip "$CLIENT_IP" "$NGINX_IMAGE" sh -c "
@@ -139,16 +139,12 @@ route() {
 }
 
 echo "proxy routing:"
-# Pages the Bun server renders (the admin included), and its assets.
+# Everything is the Bun server now: pages, assets, the favicon, the API, and
+# unknown paths (its HTML 404).
 for path in / /pricing /materials /faq /contact /find-models /recent-prints /quote /quote/details \
-  /quotation/RSP-2026-0001 /admin /admin/settings /admin/filament /admin/login /admin/login/x \
-  /assets/site.css /api/health; do
+  /quotation/RSP-2026-0001 /admin /admin/settings /admin/login /assets/site.css /favicon.ico \
+  /api/health /no-such-page /_next/static/x.js; do
   route "$path" api
-done
-# Still the Next app until P6: the favicon and font routes.
-for path in /quote/x /quotes /adminx /_next/static/x.js \
-  /favicon.ico /fonts/inter-var.woff2 /pricing/x /quotation/a/b /assetsx; do
-  route "$path" web
 done
 
 if [ "$failures" -ne 0 ]; then
