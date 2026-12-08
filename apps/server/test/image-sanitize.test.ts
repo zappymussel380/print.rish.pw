@@ -10,6 +10,26 @@ const fixture = (name: string) => readFileSync(join(__dirname, "fixtures", name)
 const jpeg = () => fixture("photo-with-exif.jpg");
 /** A real PNG carrying tEXt chunks, including a written-out GPS position. */
 const png = () => fixture("photo-with-text.png");
+/** The JPEG above re-encoded by cwebp 1.5 with `-metadata all`: a VP8X header
+ *  announcing an EXIF chunk that still carries the GPS IFD. */
+const webp = () => fixture("photo-with-exif.webp");
+
+/** A RIFF/WEBP file from raw chunks (fourcc + payload), padded as the spec says. */
+function riff(chunks: [string, Buffer][]): Buffer {
+  const body = Buffer.concat(
+    chunks.map(([type, payload]) => {
+      const head = Buffer.alloc(8);
+      head.write(type, 0, "latin1");
+      head.writeUInt32LE(payload.length, 4);
+      return Buffer.concat([head, payload, Buffer.alloc(payload.length & 1)]);
+    }),
+  );
+  const header = Buffer.alloc(12);
+  header.write("RIFF", 0, "latin1");
+  header.writeUInt32LE(body.length + 4, 4);
+  header.write("WEBP", 8, "latin1");
+  return Buffer.concat([header, body]);
+}
 
 describe("sanitizeImage", () => {
   it("strips the GPS block out of a JPEG", () => {
@@ -54,14 +74,50 @@ describe("sanitizeImage", () => {
     }
   });
 
+  it("strips the EXIF chunk out of a WebP and clears its VP8X flag", () => {
+    const input = webp();
+    expect(input.includes(Buffer.from("EXIF", "latin1"))).toBe(true);
+    expect(input[20]! & 0x08).toBe(0x08);
+
+    const { kind, bytes } = sanitizeImage(input);
+
+    expect(kind).toBe("webp");
+    expect(bytes.includes(Buffer.from("EXIF", "latin1"))).toBe(false);
+    expect(bytes.includes(Buffer.from("Exif\0\0", "latin1"))).toBe(false);
+    expect(bytes[20]! & 0x08).toBe(0);
+    // Still a well-formed RIFF whose declared size matches, with its bitstream.
+    expect(bytes.toString("latin1", 0, 4)).toBe("RIFF");
+    expect(bytes.readUInt32LE(4) + 8).toBe(bytes.length);
+    expect(bytes.includes(Buffer.from("VP8 ", "latin1"))).toBe(true);
+  });
+
+  it("keeps a simple WebP whole and drops unknown chunks", () => {
+    const vp8l = Buffer.from([0x2f, 0, 0, 0, 0x10, 0x07, 0x10, 0x11, 0x11, 0x88, 0x88, 0xfe, 0x07, 0]);
+    const plain = riff([["VP8L", vp8l]]);
+    expect(sanitizeImage(plain)).toEqual({ kind: "webp", bytes: plain });
+    expect(sanitizeImage(riff([["VP8L", vp8l], ["XMP ", Buffer.from("<x:xmpmeta/>")], ["ZZZZ", Buffer.from("odd")]])).bytes).toEqual(plain);
+  });
+
+  it("refuses animated, bitstream-less and truncated WebP", () => {
+    const frame = Buffer.alloc(10);
+    const animatedFlag = Buffer.alloc(10);
+    animatedFlag[0] = 0x02;
+    expect(() => sanitizeImage(riff([["VP8X", animatedFlag], ["ANIM", Buffer.alloc(6)], ["ANMF", frame]]))).toThrow(ImageRejected);
+    expect(() => sanitizeImage(riff([["VP8X", Buffer.alloc(10)]]))).toThrow(ImageRejected);
+    const whole = webp();
+    expect(() => sanitizeImage(whole.subarray(0, whole.length - 40))).toThrow(ImageRejected);
+  });
+
   it("is idempotent — a sanitized image passes through unchanged", () => {
     const once = sanitizeImage(jpeg()).bytes;
     expect(sanitizeImage(once).bytes).toEqual(once);
     const pngOnce = sanitizeImage(png()).bytes;
     expect(sanitizeImage(pngOnce).bytes).toEqual(pngOnce);
+    const webpOnce = sanitizeImage(webp()).bytes;
+    expect(sanitizeImage(webpOnce).bytes).toEqual(webpOnce);
   });
 
-  it("refuses anything that is not really a JPEG or PNG", () => {
+  it("refuses anything that is not really a JPEG, PNG or WebP", () => {
     expect(() => sanitizeImage(Buffer.from("<svg onload=alert(1)>"))).toThrow(ImageRejected);
     expect(() => sanitizeImage(Buffer.from("GIF89a"))).toThrow(ImageRejected);
     expect(() => sanitizeImage(Buffer.alloc(0))).toThrow(ImageRejected);

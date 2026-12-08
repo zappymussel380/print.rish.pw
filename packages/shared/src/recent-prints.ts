@@ -27,8 +27,8 @@ export const MAX_RECENT_PRINTS = 60;
 export const MAX_SHOWCASE_PHOTO_BYTES = 8 * 1024 * 1024;
 export const MAX_CAPTION_LENGTH = 120;
 
-export type RecentPrintPhotoExt = "jpg" | "png";
-export const RECENT_PRINT_PHOTO_EXTS = ["jpg", "png"] as const;
+export type RecentPrintPhotoExt = "jpg" | "png" | "webp";
+export const RECENT_PRINT_PHOTO_EXTS = ["jpg", "png", "webp"] as const;
 
 export interface RecentPrint {
   /** UUID; also names the photo on disk as `<id>.<ext>`. */

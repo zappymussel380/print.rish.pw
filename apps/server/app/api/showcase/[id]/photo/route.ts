@@ -4,7 +4,7 @@ import { jsonError } from "@/lib/api-util";
 import { getRecentPrints } from "@/lib/recent-prints";
 import { openPrivateFile, showcasePath } from "@/lib/storage";
 
-const CONTENT_TYPES = { jpg: "image/jpeg", png: "image/png" } as const;
+const CONTENT_TYPES = { jpg: "image/jpeg", png: "image/png", webp: "image/webp" } as const;
 
 /** Public: serve one showcase photo.
  *

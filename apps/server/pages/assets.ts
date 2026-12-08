@@ -5,11 +5,15 @@
  *    when the server starts: no build step in the image, no files written.
  *    Their URLs carry a content hash and are cached as immutable.
  *  - Files in ./public (stylesheet, font, favicon) are read once and served
- *    with a `?v=<hash>` cache buster in the URLs the pages emit.
+ *    with a `?v=<hash>` cache buster in the URLs the pages emit. In
+ *    production the stylesheet is minified by Bun.build first.
+ *  - Every text asset is compressed once, at the best level, as zstd, br and
+ *    gzip; each request gets the best variant its Accept-Encoding allows.
  */
 import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
+import { compress, isCompressible, pickEncoding, type Encoding } from "../lib/compress";
 
 const ROOT = path.join(import.meta.dir, "..");
 const CLIENT_DIR = path.join(ROOT, "client");
@@ -24,6 +28,28 @@ interface Asset {
   body: Uint8Array<ArrayBuffer>;
   type: string;
   immutable: boolean;
+  /** Pre-compressed variants; only those smaller than the original. */
+  encoded: Partial<Record<Encoding, Uint8Array<ArrayBuffer>>>;
+}
+
+function makeAsset(body: Uint8Array<ArrayBuffer>, type: string, immutable: boolean): Asset {
+  const encoded: Asset["encoded"] = {};
+  if (isCompressible(type) && body.byteLength > 256) {
+    for (const encoding of ["zstd", "br", "gzip"] as const) {
+      const variant = compress(body, encoding, true);
+      if (variant.byteLength < body.byteLength) encoded[encoding] = variant;
+    }
+  }
+  return { body, type, immutable, encoded };
+}
+
+/** Minify a stylesheet (production only). Absolute /assets/ URLs inside it
+ *  stay as they are. */
+async function minifyCss(file: string): Promise<Uint8Array<ArrayBuffer>> {
+  const result = await Bun.build({ entrypoints: [file], minify: true, external: ["/assets/*"] });
+  const output = result.outputs[0];
+  if (!result.success || !output) throw new AggregateError(result.logs, `minifying ${file} failed`);
+  return new Uint8Array(await output.arrayBuffer());
 }
 
 interface AssetTable {
@@ -66,11 +92,7 @@ async function build(): Promise<AssetTable> {
     if (!result.success) throw new AggregateError(result.logs, "client bundle failed");
     for (const output of result.outputs) {
       const name = path.basename(output.path);
-      files.set(`/assets/${name}`, {
-        body: new Uint8Array(await output.arrayBuffer()),
-        type: TYPES[path.extname(name)] ?? "application/octet-stream",
-        immutable: true,
-      });
+      files.set(`/assets/${name}`, makeAsset(new Uint8Array(await output.arrayBuffer()), TYPES[path.extname(name)] ?? "application/octet-stream", true));
       if (output.kind === "entry-point") urls.set(name.replace(/-[a-z0-9]+\.js$/, ""), `/assets/${name}`);
     }
   }
@@ -83,12 +105,8 @@ async function build(): Promise<AssetTable> {
         await addPublic(full, `${rel}/`);
         continue;
       }
-      const body = new Uint8Array(await readFile(full));
-      files.set(`/assets/${rel}`, {
-        body,
-        type: TYPES[path.extname(entry.name)] ?? "application/octet-stream",
-        immutable: false,
-      });
+      const body = minify && entry.name.endsWith(".css") ? await minifyCss(full) : new Uint8Array(await readFile(full));
+      files.set(`/assets/${rel}`, makeAsset(body, TYPES[path.extname(entry.name)] ?? "application/octet-stream", false));
       urls.set(rel, `/assets/${rel}?v=${shortHash(body)}`);
     }
   }
@@ -118,13 +136,17 @@ export async function serveAsset(request: Request, pathname: string): Promise<Re
   const asset = (await loadAssets()).files.get(pathname);
   if (!asset) return new Response("Not found", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8" } });
   const versioned = asset.immutable || new URL(request.url).searchParams.has("v");
-  return new Response(request.method === "HEAD" ? null : asset.body, {
-    headers: {
-      "Content-Type": asset.type,
-      "Content-Length": String(asset.body.byteLength),
-      // Hashed URLs never change; the unversioned font URL inside site.css
-      // may, so it revalidates daily.
-      "Cache-Control": versioned ? "public, max-age=31536000, immutable" : "public, max-age=86400",
-    },
-  });
+  const encoding = pickEncoding(request.headers.get("Accept-Encoding"));
+  const variant = encoding ? asset.encoded[encoding] : undefined;
+  const body = variant ?? asset.body;
+  const headers: Record<string, string> = {
+    "Content-Type": asset.type,
+    "Content-Length": String(body.byteLength),
+    // Hashed URLs never change; the unversioned font URL inside site.css
+    // may, so it revalidates daily.
+    "Cache-Control": versioned ? "public, max-age=31536000, immutable" : "public, max-age=86400",
+  };
+  if (variant) headers["Content-Encoding"] = encoding!;
+  if (Object.keys(asset.encoded).length) headers["Vary"] = "Accept-Encoding";
+  return new Response(request.method === "HEAD" ? null : body, { headers });
 }

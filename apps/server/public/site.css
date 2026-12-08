@@ -1,15 +1,15 @@
-/* print.rish.pw — stylesheet for the server-rendered pages.
+/* print.rish.pw — the one stylesheet for every page.
  *
- * Tokens and components are the same as apps/web/app/globals.css (the React
- * pages still on Next); layout is written per page instead of as utility
- * classes. A few spacing/text helpers at the end cover the vertical rhythm.
- * Values mirror the Tailwind defaults the React pages were built with, so the
- * two halves of the site look the same while both exist. */
+ * Design tokens first, then components, then layout written per page. A few
+ * spacing/text helpers at the end cover the vertical rhythm. Minified by
+ * Bun.build when the server starts in production (pages/assets.ts). */
 
 /* ---------- fonts ---------- */
 @font-face {
   font-family: "Inter";
-  src: url("/assets/fonts/inter-var.woff2") format("woff2");
+  /* No format() hint: the minifier rewrites it to the unquoted keyword form,
+     which older Safari ignores along with the whole src. */
+  src: url("/assets/fonts/inter-var.woff2");
   font-weight: 100 900;
   font-display: swap;
 }
