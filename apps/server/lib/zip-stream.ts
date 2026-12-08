@@ -17,7 +17,6 @@ export interface ZipStreamEntry {
  *  so it can never escape the archive root or confuse extractors. */
 export function sanitizeArchiveName(raw: string, fallback: string): string {
   const cleaned = raw
-    // eslint-disable-next-line no-control-regex -- stripping control chars is the goal
     .replace(/[\u0000-\u001f\u007f/\\]/g, "_")
     .replace(/^\.+/, "")
     .trim();

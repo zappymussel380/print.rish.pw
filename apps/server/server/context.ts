@@ -1,8 +1,8 @@
 /**
  * Per-request context for the API server: the incoming cookies and the
  * Set-Cookie headers handlers queue, carried by AsyncLocalStorage so library
- * code can keep the `cookies()` call shape it had under Next
- * (`next/headers`) without threading the request through every function.
+ * code can call `cookies()` without threading the request through every
+ * function.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 
@@ -73,7 +73,7 @@ export interface CookieStore {
   delete(name: string): void;
 }
 
-/** The current request's cookies (replacement for next/headers `cookies()`). */
+/** The current request's cookies. */
 export async function cookies(): Promise<CookieStore> {
   const context = storage.getStore();
   if (!context) throw new Error("cookies() called outside an API request");

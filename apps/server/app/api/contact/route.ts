@@ -21,7 +21,6 @@ const EMAIL_RE = /^[^@\s]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}$/;
 // Strip control chars — name/subject land in the outbound email subject line,
 // so this rules out header-injection style payloads.
 function stripControl(value: string): string {
-  // eslint-disable-next-line no-control-regex
   return value.replace(/[\x00-\x1f\x7f]/g, " ");
 }
 

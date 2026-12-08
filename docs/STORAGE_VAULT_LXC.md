@@ -174,7 +174,7 @@ chown 1001:1001 /srv/print-data/files/pdfs
 chmod 0700 /srv/print-data/files/pdfs
 ```
 
-The web image, the worker's storage identity, the SQLite file and durable model
+The api image, the worker's storage identity, the SQLite file and durable model
 files all use uid/gid `1001:1001`.
 The slicer receives a private scratch copy under a per-job uid and never needs
 group access to this mount. Re-check image IDs after a major image change.
@@ -208,7 +208,7 @@ Create a transfer directory in the old LXC and stop new requests and workers:
 ```bash
 cd /root/print.rish.pw
 install -d -m 0700 transfer
-docker compose stop proxy web worker
+docker compose stop proxy api worker
 docker compose run --rm -T --no-deps migrate backup </dev/null > transfer/print.sqlite
 
 docker run --rm -v print_uploads:/source:ro -v "$PWD/transfer":/backup alpine \
@@ -242,7 +242,7 @@ Queue rows come back as they were; jobs that were running when the old stack
 stopped are recovered by the queue's lease expiry.
 
 Start the app; the one-shot migration service applies newer migrations before
-web/worker start:
+api/worker start:
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.vault.yml up -d --build
@@ -253,7 +253,7 @@ Verify before changing the reverse proxy:
 
 ```bash
 curl -fsS "http://${PROXY_BIND:-127.0.0.1}:8080/api/health"
-docker compose -f docker-compose.yml -f docker-compose.vault.yml logs --tail=100 migrate api web worker
+docker compose -f docker-compose.yml -f docker-compose.vault.yml logs --tail=100 migrate api worker
 findmnt /srv/print-data/db /srv/print-data/files
 ```
 

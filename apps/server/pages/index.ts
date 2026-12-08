@@ -11,6 +11,8 @@ export type PageHandler = (request: Request) => Promise<Response>;
 
 export function matchPage(pathname: string): PageHandler | null {
   if (pathname.startsWith("/assets/")) return (request) => serveAsset(request, pathname);
+  // Browsers ask for /favicon.ico whatever the page links; it is the SVG.
+  if (pathname === "/favicon.ico") return (request) => serveAsset(request, "/assets/favicon.svg");
   const page = publicPages[pathname];
   if (page) return (request) => page(request, pathname);
   if (pathname === "/admin/login") return (request) => adminLoginPage(request, pathname);

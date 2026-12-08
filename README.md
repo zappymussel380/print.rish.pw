@@ -26,20 +26,18 @@ options, updates and rollback.
 
 | Area | Tech |
 | --- | --- |
-| API + public pages | Bun (`Bun.serve`), server-rendered HTML, vanilla TS modules |
-| Quote builder + admin | Next.js 16 App Router, TypeScript, Tailwind v4 (moving to the Bun server) |
-| 3D preview | three.js (dynamic, client-only) |
+| API + every page | Bun (`Bun.serve`), server-rendered HTML, hand-written CSS, vanilla TS modules bundled by `Bun.build` |
+| 3D preview | three.js (lazy-loaded chunk, client-only) |
 | Slicing worker | OrcaSlicer headless, consuming a SQLite-backed job queue |
 | Data, queue, cache, rate limits | SQLite (one file, WAL) via Kysely |
 | PDF | @react-pdf/renderer |
-| Deploy | Docker Compose (proxy · web · worker, plus a one-shot migrate) |
+| Deploy | Docker Compose (proxy · api · worker, plus a one-shot migrate) |
 
 ## Repository layout
 
 ```
 print/
-├── apps/server/     Bun server: API routes, public pages, client modules
-├── apps/web/        Next.js app: quote builder and admin dashboard
+├── apps/server/     Bun server: API routes, pages (public, quote, admin), client modules
 ├── apps/worker/     queue worker: OrcaSlicer runner, thumbnails, retention
 ├── packages/
 │   ├── db/          SQLite schema/migrations, Kysely queries, job queue, kv
@@ -53,10 +51,9 @@ print/
 
 ```bash
 pnpm install --frozen-lockfile                            # Node.js >= 24 and Bun 1.4
-# create apps/web/.env.local and apps/server/.env.local as in docs/INSTALL.md
+# create apps/server/.env.local as in docs/INSTALL.md
 DATABASE_PATH=$PWD/.data/print.sqlite pnpm db:migrate  # creates the SQLite file
-pnpm --filter @print/server dev                        # API on :3001
-pnpm --filter @print/web dev                           # pages on :3000, /api proxied to :3001
+pnpm --filter @print/server dev                        # site and API on :3001
 ```
 
 The native slicer worker should run through its hardened container, not under a

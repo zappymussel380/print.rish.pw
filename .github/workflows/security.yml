@@ -79,7 +79,7 @@ jobs:
             fi
           done
 
-          docker run --rm --add-host web:127.0.0.1 --add-host api:127.0.0.1 \
+          docker run --rm --add-host api:127.0.0.1 \
             -e TRUSTED_PROXY_CIDR=192.0.2.10/32 \
             -v "$PWD/docker/proxy/05-validate-trusted-proxy.sh:/docker-entrypoint.d/05-validate-trusted-proxy.sh:ro" \
             -v "$PWD/docker/proxy/nginx.conf:/etc/nginx/templates/default.conf.template:ro" \
@@ -140,9 +140,6 @@ jobs:
       - name: Audit dependencies
         run: pnpm audit --audit-level low
 
-      - name: Lint
-        run: pnpm lint
-
       - name: Typecheck
         run: pnpm -r typecheck
 
@@ -162,50 +159,49 @@ jobs:
         run: |
           set -euo pipefail
           flow_root="$(mktemp -d)"
-          web_log="$flow_root/api.log"
+          api_log="$flow_root/api.log"
           worker_log="$flow_root/worker.log"
-          web_pid=""
+          api_pid=""
           worker_pid=""
 
           cleanup() {
             status=$?
             trap - EXIT
-            for pid in "$web_pid" "$worker_pid"; do
+            for pid in "$api_pid" "$worker_pid"; do
               if [[ -n "$pid" ]]; then kill -TERM -- "-$pid" 2>/dev/null || true; fi
             done
             for _ in {1..50}; do
               alive=0
-              for pid in "$web_pid" "$worker_pid"; do
+              for pid in "$api_pid" "$worker_pid"; do
                 if [[ -n "$pid" ]] && kill -0 -- "-$pid" 2>/dev/null; then alive=1; fi
               done
               if (( alive == 0 )); then break; fi
               sleep 0.1
             done
-            for pid in "$web_pid" "$worker_pid"; do
+            for pid in "$api_pid" "$worker_pid"; do
               if [[ -n "$pid" ]]; then kill -KILL -- "-$pid" 2>/dev/null || true; fi
             done
-            for pid in "$web_pid" "$worker_pid"; do
+            for pid in "$api_pid" "$worker_pid"; do
               if [[ -n "$pid" ]]; then wait "$pid" 2>/dev/null || true; fi
             done
             if (( status != 0 )); then
-              tail -n 200 "$web_log" "$worker_log" >&2 || true
+              tail -n 200 "$api_log" "$worker_log" >&2 || true
             fi
             rm -rf "$flow_root"
             exit "$status"
           }
           trap cleanup EXIT
 
-          # One disposable database file shared by web and worker, as in production.
+          # One disposable database file shared by api and worker, as in production.
           export DATABASE_PATH="$flow_root/flow-integration.sqlite"
           pnpm --filter @print/db migrate
           export UPLOAD_DIR="$flow_root/uploads"
           export PDF_DIR="$flow_root/pdfs"
           export SLICE_WORK_DIR="$flow_root/slice-jobs"
 
-          # The flow exercises the API only, so it talks to the API server
-          # directly; the Next pages are not involved.
-          setsid pnpm --filter @print/server start >"$web_log" 2>&1 &
-          web_pid=$!
+          # The flow exercises the API only, so it talks to the server directly.
+          setsid pnpm --filter @print/server start >"$api_log" 2>&1 &
+          api_pid=$!
           setsid env \
             NODE_ENV=test \
             STUB_SLICER=true \
@@ -222,9 +218,9 @@ jobs:
   # builds a container image or executes one, and twice in one day that let a
   # deploy-breaking change through a fully green pipeline:
   #
-  #   * Next 16 type-checked a web test directory that imported
-  #     ../../worker/src — present in the monorepo, absent from the web image's
-  #     build context. `pnpm build` passed; `docker build` failed.
+  #   * Next 16 (the former web app) type-checked a test directory that
+  #     imported ../../worker/src — present in the monorepo, absent from the
+  #     image's build context. `pnpm build` passed; `docker build` failed.
   #   * Every production slice failed for nine hours because OrcaSlicer staged
   #     its 3MF export through a shared /tmp path owned by whichever uid ran it
   #     first. Only the real worker image, running the real bundle and dropping
@@ -261,13 +257,13 @@ jobs:
       # the rule .env.example documents for deployments.
       SESSION_SECRET: ci-session-secret-000000000000000000000000000000000000000000000000
       ADMIN_PASSWORD_HASH: $2b$12$LQv3c1yqBWXv6LoYh5pCjOaFh5SwmP7j8WbWm5CDhP5Rw1G2uQ0eW
-      # The web image requires an https APP_ORIGIN, while inside the compose
-      # network the container is reached over plain http — hence the smoke test
-      # taking the address and the Origin header separately. Requests go straight
-      # to web:3000 because nginx trusts exactly one transport peer and the
+      # The server requires an https APP_ORIGIN, while inside the compose
+      # network it is reached over plain http — hence the smoke test taking the
+      # address and the Origin header separately. Requests go straight to
+      # api:3001 because nginx trusts exactly one transport peer and the
       # runner's bridge address is not knowable before the stack is up; the
       # proxy's own guard is covered by the verify job's trust-guard step.
-      APP_ORIGIN: https://web:3000
+      APP_ORIGIN: https://api:3001
       TRUSTED_PROXY_CIDR: 127.0.0.1/32
     steps:
       - name: Check out repository
@@ -284,41 +280,41 @@ jobs:
           df -h /
 
       - name: Build images
-        # The web build is where a monorepo-only module resolution shows up, and
-        # the worker build is where the Dockerfile's OpenCASCADE symlink
+        # The image builds are where a monorepo-only module resolution shows up,
+        # and the worker build is where the Dockerfile's OpenCASCADE symlink
         # assertion actually runs — a zero-match glob there is silent at runtime.
-        run: docker compose build api web migrate worker
+        run: docker compose build api migrate worker
 
       - name: Apply migrations from the migrate image
         run: docker compose run --rm migrate
 
       - name: Start the stack
-        run: docker compose up -d api web worker
+        run: docker compose up -d api worker
 
-      - name: Wait for api, web and worker to report healthy
+      - name: Wait for api and worker to report healthy
         # The worker's healthcheck is its database heartbeat, so this also proves
         # the shipped bundle booted and connected rather than merely started.
         run: |
           for _ in $(seq 1 60); do
             unhealthy=0
-            for svc in api web worker; do
+            for svc in api worker; do
               state=$(docker inspect -f '{{.State.Health.Status}}' "$(docker compose ps -q "$svc")" 2>/dev/null || echo starting)
               [ "$state" = "healthy" ] || unhealthy=1
             done
-            if [ "$unhealthy" -eq 0 ]; then echo "api, web and worker healthy"; exit 0; fi
+            if [ "$unhealthy" -eq 0 ]; then echo "api and worker healthy"; exit 0; fi
             sleep 5
           done
           echo "stack did not become healthy" >&2
           exit 1
 
-      - name: Serve the public pages from the api and web images
+      - name: Serve the pages from the api image
         run: |
           set -euo pipefail
           # Read the network off the running container rather than matching a
           # name pattern: another compose project on the same host would match
           # too, and the checks would then quietly run against the wrong stack.
           net=$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' \
-            "$(docker compose ps -q web)" | tr ' ' '\n' | grep -m1 edge)
+            "$(docker compose ps -q api)" | tr ' ' '\n' | grep -m1 edge)
           code=$(docker run --rm --network "$net" curlimages/curl:8.11.1 \
             -s -o /dev/null -w '%{http_code}' "http://api:3001/api/health")
           echo "$code  /api/health (api)"
@@ -350,11 +346,10 @@ jobs:
               *) echo "admin gate did not redirect $path" >&2; exit 1 ;;
             esac
           done
-          # Still the Next app until P6.
           code=$(docker run --rm --network "$net" curlimages/curl:8.11.1 \
-            -s -o /dev/null -w '%{http_code}' "http://web:3000/favicon.ico")
-          echo "$code  /favicon.ico (web)"
-          [ "$code" = "200" ] || { echo "expected 200 for /favicon.ico from web" >&2; exit 1; }
+            -s -o /dev/null -w '%{http_code}' "http://api:3001/favicon.ico")
+          echo "$code  /favicon.ico (api)"
+          [ "$code" = "200" ] || { echo "expected 200 for /favicon.ico" >&2; exit 1; }
 
       - name: Slice a real model through the queue
         # No STUB_SLICER: this is OrcaSlicer, in the worker image, under the
@@ -364,7 +359,7 @@ jobs:
           net=$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' \
             "$(docker compose ps -q api)" | tr ' ' '\n' | grep -m1 edge)
           docker run --rm --network "$net" -v "$PWD:/workspace" -w /workspace \
-            oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 bun apps/server/scripts/stack-slice-smoke.mjs http://api:3001 https://web:3000
+            oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 bun apps/server/scripts/stack-slice-smoke.mjs http://api:3001 https://api:3001
 
       - name: Assert Orca staged inside the job sandbox
         # Regression guard for the 2026-08-11 outage: if this shared path exists,

@@ -5,8 +5,8 @@ terminates TLS and reaches compose port 8080 only over a private/LAN/Tailscale
 route.
 
 ```text
-Internet -> public reverse proxy (TLS) -> private route -> compose nginx:8080 -> web
-                                                        web + worker share one SQLite file (db volume)
+Internet -> public reverse proxy (TLS) -> private route -> compose nginx:8080 -> api
+                                                        api + worker share one SQLite file (db volume)
 ```
 
 ## 1. Prerequisites
@@ -39,7 +39,7 @@ UTF-8 bytes), so plaintext is not exposed in shell history or process listings.
 Double every `$` in the resulting bcrypt hash to `$$` in Compose `.env`.
 
 There are no database credentials: the database is a SQLite file on the `db`
-volume, which Compose mounts into migrate, web and worker only.
+volume, which Compose mounts into migrate, api and worker only.
 
 Also set:
 
@@ -63,12 +63,12 @@ Compose fails interpolation when `TRUSTED_PROXY_CIDR` is empty. The proxy then
 validates it again before nginx template expansion and refuses broad prefixes,
 hostnames, lists, malformed addresses, and configuration metacharacters.
 
-The one-shot `migrate` service must exit with status 0 before web or worker can
+The one-shot `migrate` service must exit with status 0 before api or worker can
 start. It applies any pending SQLite migrations. To rerun it by hand:
 
 ```bash
 docker compose run --rm migrate
-docker compose up -d web worker
+docker compose up -d api worker
 ```
 
 The worker image is large because it includes OrcaSlicer. For encrypted
@@ -159,7 +159,7 @@ other sensitive query data from entering access logs. Do not add
 `$http_referer` to this vhost's log format. Nginx error messages can contain
 the complete request target, so the example records only `crit` and higher;
 this trades routine proxy warnings for
-query privacy. Use web logs, edge health, and `docker compose ps` for ordinary
+query privacy. Use api logs, edge health, and `docker compose ps` for ordinary
 diagnosis. Keep the 301 MiB streaming exception exact; granting it to `/` lets
 small JSON endpoints become buffering/slow-body targets at the edge.
 
@@ -214,8 +214,8 @@ second publicly reachable path to port 8080.
 ## 5. Operations
 
 ```bash
-docker compose logs -f api web worker
-docker compose restart web
+docker compose logs -f api worker
+docker compose restart api
 docker compose pull
 docker compose up -d --build
 ```

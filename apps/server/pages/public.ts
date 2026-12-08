@@ -1,6 +1,5 @@
 /**
- * The public marketing pages, server-rendered. Ported one-for-one from the
- * apps/web pages of the same path; copy and data sources are unchanged.
+ * The public marketing pages, server-rendered.
  */
 import {
   formatPaise,

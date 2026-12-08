@@ -33,9 +33,9 @@ and secret store are trusted. OrcaSlicer is not a security boundary.
 | Native slicer | Every production job receives a size/hash-verified private copy and distinct UID/GID. Orca runs with a minimal explicit credential-free environment, no capabilities, `no-new-privileges`, no internet route, a per-job timeout, and escaped-process reaping by UID. Telegram alerting stays in the web service, which observes the worker's database heartbeat; neither provider credentials nor an edge network are added to the worker. CPU, RAM, and PID limits are aggregate worker-container limits shared by concurrent slicers, not per-Orca resource quotas. Trusted reads reject symlinks and bound result JSON, output archive, metadata, strings, and numeric statistics. A reaping failure terminates the worker before a UID can be reused. The source-run CI funnel may substitute fixed synthetic measurements only after the same no-follow size/hash staging; the process-level flag is not queue-controlled, is refused outside explicit development/test mode, is absent from Compose, and must use disposable stores. |
 | Operator alerts | Unexpected checkout exceptions, checkout capacity 503s, quotation-PDF failures, the Shiprocket daily cap, ingest queue saturation, and a worker heartbeat missing for more than one minute send static, PII-free Telegram alerts. Per-kind database claims cap sends to one per 15 minutes and carry a suppressed count into the next message; an in-process fallback retains the cap if the claim cannot be written. Alerts are fire-and-forget and never change customer-path results. |
 | Checkout, retention, and cleanup | Checkout atomically marks each model single-use; per-IP limits plus a 200/day global circuit breaker bound permanent rows/PDFs/notifications. PDFs are capped at 20 MiB and use a short database lease around the final free-space check and exclusive write. Terminal quotation states are immutable through conditional state transitions, allowing cleanup to establish a stable lifetime boundary. Paginated cleanup handles unattached uploads, purges terminal quotations' model files after 30 days, and deletes terminal quotation rows with their customer fields, PDFs, and now-orphaned models on the daily sweep after a configured threshold capped at 90 days. Non-terminal quotations are never aged out. Orphaned derived files are reconciled using server-derived paths. |
-| Database | One SQLite file on a host-local Docker volume (`/data/db`, mode 0700, owned by uid 1001), mounted only into migrate, web and worker. No database server or Redis listens anywhere; the worker container has no network at all. Every Orca job runs under its own uid with no access to `/data/db`. There are no database roles: web and worker both hold full read/write access to the file, and the rules the former PostgreSQL grants enforced are application rules (see below). Production query logging is disabled. |
-| Browser and proxy | Per-request nonces protect scripts; CSP also denies objects, framing, foreign forms, and foreign connections. Only styles retain `unsafe-inline`. HSTS is emitted for HTTPS deployments. Startup requires one exact trusted proxy host and rejects subnets/config syntax; untrusted peers receive 403. Forwarding headers are overwritten, IP keys are parsed/canonicalized, access logs omit args/referrers, and routine nginx error logs are suppressed because they can include full targets. |
-| Containers and supply chain | Runtime filesystems are read-only apart from explicit volumes/tmpfs; ports, PIDs, memory, CPU, capabilities, and networks are constrained. The public web target excludes psql/owner credentials; those exist only in the one-shot migrate target. Final images remove package-manager tooling, and the worker prunes a vulnerable GUI-only Swiper bundle unused by headless slicing. Images/Orca are pinned; pnpm 11 has a 24-hour release delay; CI runs locked verification, a real HTTP upload/queue/checkout/PDF funnel against disposable services, CodeQL, and Trivy source scanning. |
+| Database | One SQLite file on a host-local Docker volume (`/data/db`, mode 0700, owned by uid 1001), mounted only into migrate, api and worker. No database server or Redis listens anywhere; the worker container has no network at all. Every Orca job runs under its own uid with no access to `/data/db`. There are no database roles: api and worker both hold full read/write access to the file, and the rules the former PostgreSQL grants enforced are application rules (see below). Production query logging is disabled. |
+| Browser and proxy | No inline script runs anywhere (`script-src 'self'`, every script from content-hashed `/assets/`); CSP also denies objects, framing, foreign forms, and foreign connections. Only styles retain `unsafe-inline`. HSTS is emitted for HTTPS deployments. Startup requires one exact trusted proxy host and rejects subnets/config syntax; untrusted peers receive 403. Forwarding headers are overwritten, IP keys are parsed/canonicalized, access logs omit args/referrers, and routine nginx error logs are suppressed because they can include full targets. |
+| Containers and supply chain | Runtime filesystems are read-only apart from explicit volumes/tmpfs; ports, PIDs, memory, CPU, capabilities, and networks are constrained. The public `runner` target holds only the server; the migration CLI lives in the one-shot `migrate` target. Final images remove package-manager tooling, and the worker prunes a vulnerable GUI-only Swiper bundle unused by headless slicing. Images/Orca are pinned; pnpm 11 has a 24-hour release delay; CI runs locked verification, a real HTTP upload/queue/checkout/PDF funnel against disposable services, CodeQL, and Trivy source scanning. |
 
 On 2026-07-13, a full `pnpm audit` reported **0 known vulnerabilities** across
 production and development dependencies. That is a dated observation, not a
@@ -87,26 +87,24 @@ guarantee; CI and update automation are the ongoing controls.
   insert `UploadedModel` or write slicer measurements and raw metadata, the
   web could not change the schema, and the migration owner's credential never
   reached a long-running service. A single SQLite file has no roles, so a
-  compromised web process can now read and write every table, including the
+  compromised api process can now read and write every table, including the
   ones it previously could not. What remains is the process boundary (the
   slicer and parser children never get the file), file ownership, and the same
   rules re-expressed as guarded statements with tests (single ingest consumer,
   `modelNotQuoted` delete fences, conditional status transitions). This was
   traded for removing the PostgreSQL and Redis services and their client
   libraries.
-- **Pages and API are separate processes (December 2026).** The Next pages
-  (`web`: the quote builder and admin dashboard) and the Bun server (`api`:
-  the API plus the public pages, the quotation confirmation and the admin
-  sign-in) run in separate containers. Only `api` mounts the upload and PDF
-  volumes; nginx routes by exact path (asserted by
-  `docker/proxy/body-limits-test.sh`). Both still share the one SQLite file and receive the same environment,
-  so this is a step toward, not yet, least privilege for the page renderer.
+- **Pages and API share one process (December 2026).** The Next.js pages
+  service is gone: one Bun server (`api`) renders every page and serves the
+  API, so the page renderer holds the same secrets and volumes as the API.
   Session cookies (HS256, `crypto.subtle`) and the admin password check
-  (`Bun.password`, reading the existing bcrypt hashes) are verified in `api`;
-  `web` only reads the admin cookie to gate admin pages.
-- CSP still permits inline styles for current React/Next rendering (and the
-  Bun pages' accent `<style>`). Script execution is nonce protected on the Next
-  pages and `script-src 'self'` with no inline script on the Bun pages, but removing `style-src 'unsafe-inline'` would
+  (`Bun.password`, reading the existing bcrypt hashes) are verified there; the
+  admin pages and `/api/admin/*` check the same cookie in the router. Pages
+  are built from an auto-escaping template, and data for page scripts is
+  embedded as JSON with `<` escaped.
+- CSP still permits inline styles (the site accent `<style>` and `style`
+  attributes the admin editors set). Script execution is `script-src 'self'`
+  with no inline script, but removing `style-src 'unsafe-inline'` would
   further reduce style-injection impact.
 - An administrator may download a hostile but valid model. Treat downloads as
   untrusted and inspect/open them only in patched, isolated desktop software.

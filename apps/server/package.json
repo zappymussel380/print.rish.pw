@@ -12,8 +12,7 @@
     "test": "bun test --isolate",
     "typecheck": "tsc --noEmit",
     "hash-password": "bun scripts/hash-password.mjs",
-    "test:flow": "bun scripts/api-flow-test.mjs",
-    "lint": "eslint . --max-warnings=0"
+    "test:flow": "bun scripts/api-flow-test.mjs"
   },
   "dependencies": {
     "@print/db": "workspace:*",

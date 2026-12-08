@@ -17,7 +17,7 @@ function googleMapsEmbedUrl(raw: string | undefined): string {
 
 export const siteConfig = {
   get appOrigin() {
-    return process.env.APP_ORIGIN ?? "http://localhost:3000";
+    return process.env.APP_ORIGIN ?? "http://localhost:3001";
   },
   get whatsappNumber() {
     return (process.env.WHATSAPP_NUMBER ?? "").replace(/[^0-9]/g, "");

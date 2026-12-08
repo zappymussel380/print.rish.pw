@@ -1,5 +1,5 @@
 export const WORKER_HEARTBEAT_ALERT_MESSAGE =
-  "Worker heartbeat has been missing or Redis has been unreachable for more than one minute. Slicing and retention jobs may be stalled; check the web, worker, and Redis services.";
+  "Worker heartbeat has been missing for more than one minute. Slicing and retention jobs may be stalled; check the worker service and the database volume.";
 
 const OUTAGE_THRESHOLD_MS = 60_000;
 const ALERT_INTERVAL_MS = 15 * 60_000;
@@ -10,8 +10,8 @@ export interface WorkerHeartbeatAlertMonitor {
 
 /**
  * Process-local outage monitor for the health route. The Telegram sender has
- * its own cross-process limiter when Redis is available; this second gate is
- * deliberately local so a Redis outage cannot create an HTTP alert storm.
+ * its own cross-process limiter in the database; this second gate is
+ * deliberately local so a database outage cannot create an HTTP alert storm.
  */
 export function createWorkerHeartbeatAlertMonitor(
   sendAlert: (message: string) => Promise<void>,

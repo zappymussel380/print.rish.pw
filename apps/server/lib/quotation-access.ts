@@ -48,7 +48,7 @@ export function quotationAccessMatches(
   return syntacticallyValid && storedValid && expiresAt.getTime() > now.getTime() && equal;
 }
 
-/** Cookie holding a quotation's access capability (also read by the Next quotation page). */
+/** Cookie holding a quotation's access capability (also read by the quotation page). */
 export function quotationAccessCookieName(number: string): string {
   const safeNumber = number.replace(/[^A-Za-z0-9_-]/g, "_");
   return `${env.appOrigin.startsWith("https://") ? "__Host-" : ""}quotation_${safeNumber}`;

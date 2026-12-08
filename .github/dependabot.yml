@@ -6,10 +6,9 @@ updates:
       interval: weekly
     open-pull-requests-limit: 10
     ignore:
-      # TypeScript 7 is the native port, and typescript-eslint does not support it:
-      # 8.67.0 peers `typescript >=4.8.4 <6.1.0`. The repository is on 6.0.3, which
-      # is inside that ceiling. Revisit once typescript-eslint ships a release that
-      # accepts 7.
+      # TypeScript 7 is the native (Go) port. `tsc --noEmit` is the only static
+      # gate now that eslint is gone, so a major that changes the compiler is
+      # taken deliberately, by hand, rather than as a routine bump.
       - dependency-name: typescript
         update-types: ["version-update:semver-major"]
 
@@ -19,6 +18,7 @@ updates:
       interval: weekly
     open-pull-requests-limit: 5
     ignore:
+      # The worker runs its bundle on Node (V8 heap caps for the parse child).
       # Node 26 is not LTS until October 2026; revisit after it enters LTS.
       - dependency-name: node
         update-types: ["version-update:semver-major"]

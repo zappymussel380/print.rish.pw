@@ -374,8 +374,8 @@ Useful commands, run from the install folder:
 
 ```bash
 docker compose ps                        # what's running
-docker compose logs -f --tail 100 web    # web logs (also: worker, migrate, caddy)
-docker compose restart web
+docker compose logs -f --tail 100 api    # site logs (also: worker, migrate, caddy)
+docker compose restart api
 ```
 
 ## Troubleshooting

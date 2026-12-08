@@ -1,8 +1,8 @@
 /**
  * The one place that talks to a SQLite driver.
  *
- * Runs on Node 24's built-in `node:sqlite` (while the web app is still Next on
- * Node) and on `bun:sqlite` (Bun). Both are synchronous, prepared-statement
+ * Runs on Node 24's built-in `node:sqlite` (the worker in production) and on
+ * `bun:sqlite` (the server, migrate and tests). Both are synchronous, prepared-statement
  * APIs; this file shapes either into the small `SqliteDatabase` interface
  * Kysely's SqliteDialect expects, and owns the value conventions documented in
  * migrations/0001_init.sql:
@@ -120,14 +120,13 @@ export class Database implements SqliteDatabase {
 /**
  * Open a database file (or ":memory:") with the pragmas every process uses.
  * Module lookup goes through process.getBuiltinModule / a computed specifier so
- * bundlers (Next's build) never try to resolve a driver at build time.
+ * bundlers (Bun.build for the worker) never try to resolve a driver at build time.
  */
 export function openDatabase(path: string, options: { readonly?: boolean } = {}): Database {
   let native: NativeDatabase;
   const bun = (globalThis as { Bun?: unknown }).Bun;
   if (bun) {
     const specifier = "bun:sqlite";
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { Database: BunDatabase } = require(specifier) as {
       Database: new (path: string, options?: { readonly?: boolean; create?: boolean; strict?: boolean }) => NativeDatabase;
     };
@@ -138,7 +137,7 @@ export function openDatabase(path: string, options: { readonly?: boolean } = {})
     };
     native = new DatabaseSync(path, { readOnly: options.readonly });
   }
-  // WAL lets the web and worker processes read while the other writes; the busy
+  // WAL lets the api and worker processes read while the other writes; the busy
   // timeout absorbs the short write transactions of the other process.
   native.exec("PRAGMA busy_timeout = 5000");
   if (!options.readonly && path !== ":memory:") native.exec("PRAGMA journal_mode = WAL");

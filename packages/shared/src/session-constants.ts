@@ -1,8 +1,6 @@
 /**
  * Session token and cookie naming, shared between lib/session.ts (issuing and
- * verifying via next/headers) and proxy.ts (edge-compatible re-verifier).
- * The proxy keeps its own verification logic; only these constants are
- * shared so the two cannot drift apart.
+ * verifying) and the router's /api/admin gate, so the two cannot drift apart.
  */
 
 export const TOKEN_ISSUER = "print.rish.pw";

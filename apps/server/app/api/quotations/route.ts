@@ -579,7 +579,7 @@ async function postQuotation(request: Request) {
 
 /**
  * Keep the alert boundary outside the checkout implementation so every
- * unexpected exception is reported without changing the error Next.js sees.
+ * unexpected exception is reported without changing the error the router sees.
  * Expected customer-facing errors return responses from postQuotation and do
  * not cross this boundary.
  */
