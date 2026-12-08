@@ -139,13 +139,14 @@ route() {
 }
 
 echo "proxy routing:"
-# Pages the Bun server renders, and its assets.
+# Pages the Bun server renders (the admin included), and its assets.
 for path in / /pricing /materials /faq /contact /find-models /recent-prints /quote /quote/details \
-  /quotation/RSP-2026-0001 /admin/login /assets/site.css /api/health; do
+  /quotation/RSP-2026-0001 /admin /admin/settings /admin/filament /admin/login /admin/login/x \
+  /assets/site.css /api/health; do
   route "$path" api
 done
-# Still the Next app: the admin dashboard and its assets.
-for path in /quote/x /quotes /admin /admin/settings /admin/login/x /_next/static/x.js \
+# Still the Next app until P6: the favicon and font routes.
+for path in /quote/x /quotes /adminx /_next/static/x.js \
   /favicon.ico /fonts/inter-var.woff2 /pricing/x /quotation/a/b /assetsx; do
   route "$path" web
 done
