@@ -1,6 +1,22 @@
 export * from "./schema";
-export { db, transaction, json, newId, isUniqueViolation, sql, useDatabase, closeDatabase, rawDatabase, databasePath, DEFAULT_DATABASE_PATH } from "./db";
-export type { Db, Tx } from "./db";
+export {
+  sql,
+  Sql,
+  all,
+  get,
+  run,
+  insert,
+  insertReturning,
+  transaction,
+  json,
+  newId,
+  isUniqueViolation,
+  useDatabase,
+  closeDatabase,
+  rawDatabase,
+  databasePath,
+  DEFAULT_DATABASE_PATH,
+} from "./db";
 export { getSetting, getSettingRow, getSettings, putSetting } from "./settings";
 export * as kv from "./kv";
 export { Queue, Worker, repeatEvery, sweepJobs, STALLED_REASON } from "./jobs";

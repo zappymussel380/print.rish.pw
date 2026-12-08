@@ -12,7 +12,7 @@ import {
 import { join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import type { Logger } from "@print/shared/logger";
-import { db, json, modelNotQuoted, transaction, type ActiveJob, type Job } from "@print/db";
+import { get, insert, json, modelNotQuoted, run, sql, transaction, type ActiveJob, type Job } from "@print/db";
 import {
   INGEST_ADMISSION_KEY,
   UPLOAD_STORAGE_RESERVATION_KEY,
@@ -288,11 +288,9 @@ async function persistPreparedUpload(
     }
 
     transactionStarted = true;
-    await transaction(async (tx) => {
+    transaction(() => {
       for (const entry of pending) {
-        await tx
-          .insertInto("UploadedModel")
-          .values({
+        insert("UploadedModel", {
             id: entry.id,
             sessionId,
             originalName: entry.model.originalName,
@@ -310,8 +308,7 @@ async function persistPreparedUpload(
             ...(entry.model.defaultConfig ? { defaultConfig: json(entry.model.defaultConfig) } : {}),
             ...(entry.model.sourceConfig ? { sourceConfig: json(entry.model.sourceConfig) } : {}),
             ...(entry.model.lockedConfig ? { lockedConfig: json(entry.model.lockedConfig) } : {}),
-          })
-          .execute();
+        });
       }
     });
 
@@ -324,15 +321,7 @@ async function persistPreparedUpload(
         // Covers an ambiguous COMMIT result (e.g. a busy timeout after the
         // write). These ids have not been returned to the customer, and the
         // quotation fence prevents deleting anything that somehow became attached.
-        await db()
-          .deleteFrom("UploadedModel")
-          .where(
-            "id",
-            "in",
-            pending.map((model) => model.id),
-          )
-          .where(modelNotQuoted)
-          .execute();
+        run(sql`DELETE FROM "UploadedModel" WHERE "id" IN ${sql.in(pending.map((model) => model.id))} AND ${modelNotQuoted}`);
       } catch (cleanupError) {
         mayRemoveArtifacts = false;
         log.warn(
@@ -394,12 +383,9 @@ async function processValidatedJob(
       );
     }
 
-    const usage = await db()
-      .selectFrom("UploadedModel")
-      .select((eb) => [eb.fn.countAll<number>().as("count"), eb.fn.sum<number | null>("sizeBytes").as("bytes")])
-      .where("sessionId", "=", data.sessionId)
-      .where(modelNotQuoted)
-      .executeTakeFirstOrThrow();
+    const usage = get<{ count: number; bytes: number | null }>(sql`
+      SELECT count(*) AS "count", sum("sizeBytes") AS "bytes" FROM "UploadedModel"
+      WHERE "sessionId" = ${data.sessionId} AND ${modelNotQuoted}`) ?? { count: 0, bytes: null };
     const count = Number(usage.count);
     if (count + models.length > config.maxModelsPerSession) {
       rejectUpload(

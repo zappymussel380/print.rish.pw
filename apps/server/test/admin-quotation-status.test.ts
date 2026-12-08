@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "bun:test";
 import { vi } from "@print/shared/test-vi";
-import { db, findQuotation, type QuotationStatus } from "@print/db";
+import { all, findQuotation, run, sql, type QuotationStatus } from "@print/db";
 import { insertQuotation, useTestDatabase } from "@print/db/testing";
 const __actual = [
   { ...(await import("@print/db")) } as typeof import("@print/db"),
@@ -38,9 +38,9 @@ const { PATCH } = await import("@/app/api/admin/quotations/[id]/route");
 
 const currentStatus = async () => (await findQuotation("quote-id"))?.status;
 const setStatus = (value: QuotationStatus) =>
-  db().updateTable("Quotation").set({ status: value }).where("id", "=", "quote-id").execute();
+  run(sql`UPDATE "Quotation" SET "status" = ${value} WHERE "id" = 'quote-id'`);
 const history = () =>
-  db().selectFrom("StatusHistory").select(["fromStatus", "toStatus", "note"]).where("quotationId", "=", "quote-id").execute();
+  all(sql`SELECT "fromStatus", "toStatus", "note" FROM "StatusHistory" WHERE "quotationId" = 'quote-id'`);
 
 function request(status: string, note = ""): Request {
   return new Request("https://print.rish.pw/api/admin/quotations/quote-id", {
@@ -98,8 +98,8 @@ describe("admin quotation status transitions", () => {
 
   it("rejects a stale concurrent transition without writing history", async () => {
     // Another admin moves it between this request's read and its claim.
-    concurrent.transaction.mockImplementationOnce(async (fn: never) => {
-      await setStatus("CANCELLED");
+    concurrent.transaction.mockImplementationOnce((fn: never) => {
+      setStatus("CANCELLED");
       return transaction(fn);
     });
 

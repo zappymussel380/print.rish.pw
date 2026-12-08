@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "bun:test";
-import { db, findSlice } from "@print/db";
+import { findSlice, run, sql } from "@print/db";
 import { insertSlice, useTestDatabase } from "@print/db/testing";
 import { claimSliceAttempt, failLiveSliceAttempt, updateRunningSliceAttempt } from "./slice-state.js";
 
@@ -18,7 +18,7 @@ beforeEach(async () => {
 
 const status = async () => (await findSlice(ID))?.status;
 const setStatus = (value: "QUEUED" | "RUNNING" | "DONE" | "FAILED") =>
-  db().updateTable("SliceResult").set({ status: value }).where("id", "=", ID).execute();
+  run(sql`UPDATE "SliceResult" SET "status" = ${value} WHERE "id" = ${ID}`);
 
 describe("slice attempt state fences", () => {
   it("claims only a live matching generation", async () => {

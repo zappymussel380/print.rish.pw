@@ -4,14 +4,9 @@
  *
  *   beforeEach(() => useTestDatabase());
  */
-import { closeDatabase, db, json, newId, rawDatabase, sql, useDatabase } from "./db";
+import { all, closeDatabase, get, insertReturning, json, newId, rawDatabase, sql, useDatabase } from "./db";
 import { migrate } from "./migrate";
 import type {
-  NewQuotation,
-  NewQuotationItem,
-  NewSliceResult,
-  NewSlicerProfileUpload,
-  NewUploadedModel,
   Quotation,
   QuotationItem,
   SliceResult,
@@ -27,11 +22,9 @@ export function useTestDatabase(): void {
 
 const hash = (seed: string) => seed.padEnd(64, "0").slice(0, 64).replace(/[^0-9a-f]/g, "a");
 
-export async function insertModel(values: Partial<NewUploadedModel> = {}): Promise<UploadedModel> {
+export async function insertModel(values: Partial<UploadedModel> = {}): Promise<UploadedModel> {
   const id = values.id ?? newId();
-  return db()
-    .insertInto("UploadedModel")
-    .values({
+  return insertReturning("UploadedModel", {
       id,
       sessionId: newId(),
       originalName: "part.stl",
@@ -40,16 +33,12 @@ export async function insertModel(values: Partial<NewUploadedModel> = {}): Promi
       sizeBytes: 1024,
       format: "stl",
       ...values,
-    })
-    .returningAll()
-    .executeTakeFirstOrThrow();
+  });
 }
 
-export async function insertSlice(values: Partial<NewSliceResult> = {}): Promise<SliceResult> {
+export async function insertSlice(values: Partial<SliceResult> = {}): Promise<SliceResult> {
   const id = values.id ?? newId();
-  return db()
-    .insertInto("SliceResult")
-    .values({
+  return insertReturning("SliceResult", {
       id,
       attemptId: newId(),
       fileHash: hash(id.replace(/-/g, "")),
@@ -57,17 +46,13 @@ export async function insertSlice(values: Partial<NewSliceResult> = {}): Promise
       settingsJson: json({}),
       slicerVersion: "test",
       ...values,
-    })
-    .returningAll()
-    .executeTakeFirstOrThrow();
+  });
 }
 
 let quotationSeq = 0;
-export async function insertQuotation(values: Partial<NewQuotation> = {}): Promise<Quotation> {
+export async function insertQuotation(values: Partial<Quotation> = {}): Promise<Quotation> {
   quotationSeq += 1;
-  return db()
-    .insertInto("Quotation")
-    .values({
+  return insertReturning("Quotation", {
       id: newId(),
       number: `TEST-${String(quotationSeq).padStart(5, "0")}`,
       customerName: "Test Customer",
@@ -80,19 +65,15 @@ export async function insertQuotation(values: Partial<NewQuotation> = {}): Promi
       accessToken: newId(),
       accessTokenExpiresAt: new Date(Date.now() + 86_400_000),
       ...values,
-    })
-    .returningAll()
-    .executeTakeFirstOrThrow();
+  });
 }
 
 /** An item linking a quotation to a model (both created when not given). */
-export async function insertItem(values: Partial<NewQuotationItem> = {}): Promise<QuotationItem> {
+export async function insertItem(values: Partial<QuotationItem> = {}): Promise<QuotationItem> {
   const quotationId = values.quotationId ?? (await insertQuotation()).id;
   const modelId = values.modelId ?? (await insertModel()).id;
   const sliceResultId = values.sliceResultId ?? (await insertSlice({ status: "DONE" })).id;
-  return db()
-    .insertInto("QuotationItem")
-    .values({
+  return insertReturning("QuotationItem", {
       id: newId(),
       material: "PLA",
       colour: "#000000",
@@ -110,30 +91,25 @@ export async function insertItem(values: Partial<NewQuotationItem> = {}): Promis
       quotationId,
       modelId,
       sliceResultId,
-    })
-    .returningAll()
-    .executeTakeFirstOrThrow();
+  });
 }
 
 /** Keys of every saved AppSetting, sorted. */
 export async function settingKeys(): Promise<string[]> {
-  const rows = await db().selectFrom("AppSetting").select("key").orderBy("key").execute();
-  return rows.map((r) => r.key);
+  return all<{ key: string }>(sql`SELECT "key" FROM "AppSetting" ORDER BY "key"`).map((r) => r.key);
 }
 
 /** Every saved setting with its write time, to prove a request wrote nothing. */
 export async function settingsSnapshot(): Promise<{ key: string; value: unknown; updatedAt: number }[]> {
-  const rows = await db().selectFrom("AppSetting").selectAll().orderBy("key").execute();
+  const rows = all<{ key: string; value: unknown; updatedAt: Date }>(sql`SELECT * FROM "AppSetting" ORDER BY "key"`);
   return rows.map((r) => ({ key: r.key, value: r.value, updatedAt: r.updatedAt.getTime() }));
 }
 
 export async function insertProfile(
-  values: Omit<Partial<NewSlicerProfileUpload>, "raw" | "flattened" | "meta"> & { raw: unknown; flattened?: unknown; meta?: unknown },
+  values: Omit<Partial<SlicerProfileUpload>, "raw" | "flattened" | "meta"> & { raw: unknown; flattened?: unknown; meta?: unknown },
 ): Promise<SlicerProfileUpload> {
   const { raw, flattened, meta, ...rest } = values;
-  return db()
-    .insertInto("SlicerProfileUpload")
-    .values({
+  return insertReturning("SlicerProfileUpload", {
       id: newId(),
       batchId: newId(),
       originalName: "preset.json",
@@ -142,19 +118,13 @@ export async function insertProfile(
       raw: json(raw),
       ...(flattened !== undefined ? { flattened: flattened === null ? null : json(flattened) } : {}),
       ...(meta !== undefined ? { meta: meta === null ? null : json(meta) } : {}),
-    })
-    .returningAll()
-    .executeTakeFirstOrThrow();
+  });
 }
 
 /** The most recently written setting, as `{ key, value }`. Defaults to `any` so
  *  assertions can reach into the stored document without a cast per test. */
 export async function lastSavedSetting<T = any>(): Promise<{ key: string; value: T }> {
-  const row = await db()
-    .selectFrom("AppSetting")
-    .select(["key", "value"])
-    .orderBy("updatedAt", "desc")
-    .orderBy(sql`rowid`, "desc")
-    .executeTakeFirstOrThrow();
-  return row as { key: string; value: T };
+  const row = get<{ key: string; value: T }>(sql`SELECT "key", "value" FROM "AppSetting" ORDER BY "updatedAt" DESC, rowid DESC LIMIT 1`);
+  if (!row) throw new Error("no setting saved");
+  return row;
 }

@@ -5,7 +5,7 @@ import { basename } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import busboy from "busboy";
-import { db, modelNotQuoted } from "@print/db";
+import { get, modelNotQuoted, sql } from "@print/db";
 import { MAX_CANONICAL_ARCHIVE_BYTES } from "@print/geometry";
 import {
   INGEST_ADMISSION_TTL_SECONDS,
@@ -194,12 +194,7 @@ export async function POST(request: Request) {
     // active-quote cap. A quoted model has left the quote being built and the
     // cleanup path can't remove it, so counting it here would permanently wedge
     // a session that once submitted a full quote. Mirrors GET/DELETE in api/models.
-    const { n: existing } = await db()
-      .selectFrom("UploadedModel")
-      .select((eb) => eb.fn.countAll<number>().as("n"))
-      .where("sessionId", "=", sessionId)
-      .where(modelNotQuoted)
-      .executeTakeFirstOrThrow();
+    const existing = get<{ n: number }>(sql`SELECT count(*) AS "n" FROM "UploadedModel" WHERE "sessionId" = ${sessionId} AND ${modelNotQuoted}`)?.n ?? 0;
     if (existing >= env.maxModelsPerSession) {
       return jsonError(
         422,

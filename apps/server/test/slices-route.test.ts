@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "bun:test";
 import { vi } from "@print/shared/test-vi";
-import { db, findSlice, json, putSetting, type SliceResult } from "@print/db";
+import { findSlice, json, putSetting, run, sql, type SliceResult } from "@print/db";
 import { insertModel, insertSlice, useTestDatabase } from "@print/db/testing";
 const __actual = [
   { ...(await import("@print/db")) } as typeof import("@print/db"),
@@ -80,7 +80,7 @@ const HASH = "a".repeat(64);
 
 const sliceRow = async () => (await findSlice(SLICE_ID))!;
 const setSlice = (values: Partial<Omit<SliceResult, "settingsJson" | "rawMeta">>) =>
-  db().updateTable("SliceResult").set(values).where("id", "=", SLICE_ID).execute();
+  run(sql`UPDATE "SliceResult" SET ${sql.set(values)} WHERE "id" = ${SLICE_ID}`);
 
 /** The model on screen, and the cached slice the route's key lookup finds. */
 async function seed(slice: Partial<Omit<SliceResult, "settingsJson" | "rawMeta">>) {

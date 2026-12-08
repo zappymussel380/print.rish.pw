@@ -1,4 +1,4 @@
-import { db, findSlice } from "@print/db";
+import { findSlice, get, sql } from "@print/db";
 import { UUID_RE } from "@print/shared";
 import { jsonError } from "@/lib/api-util";
 import { clientIp, rateLimit, RATE_LIMITS } from "@/lib/security";
@@ -25,12 +25,9 @@ export async function GET(request: Request, ctx: { params: Promise<{ id: string 
   }
   const row = await findSlice(id);
   if (!row) return jsonError(404, "NOT_FOUND", "Unknown slice");
-  const ownsMatchingModel = await db()
-    .selectFrom("UploadedModel")
-    .select("id")
-    .where("sessionId", "=", sessionId)
-    .where("fileHash", "=", row.fileHash)
-    .executeTakeFirst();
+  const ownsMatchingModel = get<{ id: string }>(
+    sql`SELECT "id" FROM "UploadedModel" WHERE "sessionId" = ${sessionId} AND "fileHash" = ${row.fileHash}`,
+  );
   if (!ownsMatchingModel) return jsonError(404, "NOT_FOUND", "Unknown slice");
   return Response.json(serializeSlice(row));
 }

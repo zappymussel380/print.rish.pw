@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { vi } from "@print/shared/test-vi";
-import { db, getSetting, putSetting } from "@print/db";
+import { get, getSetting, putSetting, sql } from "@print/db";
 import { settingKeys, useTestDatabase } from "@print/db/testing";
 const __actual = [
   { ...(await import("@/lib/api-util")) } as typeof import("@/lib/api-util"),
@@ -115,7 +115,9 @@ describe("/api/admin/shipping", () => {
     expect(JSON.stringify((await saved()))).not.toContain("s3cret");
     expect(openSecret((await saved()).passwordSealed, "shiprocket-password")).toBe("s3cret");
     // The login's token is kept for the estimates that follow.
-    const token = await db().selectFrom("kv").select(["key", "val", "expiresAt"]).where("key", "like", "sr:token:%").executeTakeFirstOrThrow();
+    const token = get<{ key: string; val: string; expiresAt: number }>(
+      sql`SELECT "key", "val", "expiresAt" FROM "kv" WHERE "key" LIKE 'sr:token:%'`,
+    )!;
     expect(token.val).toBe("tok");
     expect(token.expiresAt).toBeGreaterThan(Date.now());
   });

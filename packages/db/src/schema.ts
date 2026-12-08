@@ -1,23 +1,21 @@
 /**
- * Table types for Kysely. Hand-written to mirror migrations/*.sql; field names
- * and row shapes are the ones the Prisma models had, so callers keep working
- * with `Quotation`, `SliceResult`, … exactly as before.
+ * Row types: what a `SELECT *` on each table returns through ./db.ts.
+ * Hand-written to mirror migrations/*.sql; field names and row shapes are the
+ * ones the Prisma models had, so callers keep working with `Quotation`,
+ * `SliceResult`, … exactly as before.
  *
- * ColumnType<Select, Insert, Update>: JSON columns are written with `json()`
- * (a JSON string) and read back parsed; dates are written as Date and read as
- * Date (see ./sqlite.ts).
+ * JSON columns are written with `json()` (a JSON string) and read back parsed;
+ * dates are written as Date and read as Date (see ./sqlite.ts).
  */
-import type { ColumnType, Generated, Insertable, Selectable, Updateable } from "kysely";
 
 export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
 
-/** A JSON column: parsed on read, `json(value)` on write. */
-type Json<T = JsonValue> = ColumnType<T, string, string>;
-type NullableJson<T = JsonValue> = ColumnType<T | null, string | null | undefined, string | null>;
-/** Timestamp column with a database default. */
-type CreatedAt = ColumnType<Date, Date | undefined, Date>;
-type Timestamp = ColumnType<Date, Date, Date>;
-type NullableTimestamp = ColumnType<Date | null, Date | null | undefined, Date | null>;
+/** A JSON column, as read (parsed). Written with `json(value)`. */
+type Json<T = JsonValue> = T;
+type NullableJson<T = JsonValue> = T | null;
+type CreatedAt = Date;
+type Timestamp = Date;
+type NullableTimestamp = Date | null;
 
 export const MATERIAL_IDS = [
   "PLA",
@@ -93,10 +91,10 @@ export interface SliceResultTable {
   fileHash: string;
   settingsKey: string;
   settingsJson: Json;
-  status: ColumnType<SliceStatus, SliceStatus | undefined, SliceStatus>;
-  progressPct: Generated<number>;
-  progressStage: Generated<string>;
-  progressMessage: Generated<string>;
+  status: SliceStatus;
+  progressPct: number;
+  progressStage: string;
+  progressMessage: string;
   progressUpdatedAt: CreatedAt;
   filamentGrams: number | null;
   filamentMm: number | null;
@@ -113,18 +111,18 @@ export interface SliceResultTable {
 export interface QuotationTable {
   id: string;
   number: string;
-  status: ColumnType<QuotationStatus, QuotationStatus | undefined, QuotationStatus>;
+  status: QuotationStatus;
   customerName: string;
   customerEmail: string;
   customerPhone: string;
   customerCity: string;
-  notes: Generated<string>;
+  notes: string;
   setupFeePaise: number;
   totalPaise: number;
-  shippingPaise: Generated<number>;
+  shippingPaise: number;
   shippingPincode: string | null;
-  taxPaise: Generated<number>;
-  roundOffPaise: Generated<number>;
+  taxPaise: number;
+  roundOffPaise: number;
   taxRateBp: number | null;
   taxHsn: string | null;
   taxGstin: string | null;
@@ -163,13 +161,13 @@ export interface StatusHistoryTable {
   quotationId: string;
   fromStatus: QuotationStatus | null;
   toStatus: QuotationStatus;
-  note: Generated<string>;
+  note: string;
   createdAt: CreatedAt;
 }
 
 export interface QuotationCounterTable {
   year: number;
-  counter: Generated<number>;
+  counter: number;
 }
 
 export interface AppSettingTable {
@@ -187,7 +185,7 @@ export interface SlicerProfileUploadTable {
   raw: Json;
   flattened: NullableJson;
   meta: NullableJson;
-  status: ColumnType<SlicerProfileStatus, SlicerProfileStatus | undefined, SlicerProfileStatus>;
+  status: SlicerProfileStatus;
   error: string | null;
   testGrams: number | null;
   createdAt: CreatedAt;
@@ -210,12 +208,12 @@ export interface JobsTable {
   id: string;
   name: string;
   data: Json;
-  state: ColumnType<JobState, JobState | undefined, JobState>;
-  attemptsMade: Generated<number>;
-  maxAttempts: Generated<number>;
-  backoffMs: Generated<number>;
-  stalledCount: Generated<number>;
-  opts: ColumnType<JobRetention, string | undefined, string>;
+  state: JobState;
+  attemptsMade: number;
+  maxAttempts: number;
+  backoffMs: number;
+  stalledCount: number;
+  opts: JobRetention;
   runAt: number;
   lockedBy: string | null;
   lockedUntil: number | null;
@@ -245,34 +243,11 @@ export interface SchemaMigrationsTable {
   appliedAt: number;
 }
 
-export interface DB {
-  UploadedModel: UploadedModelTable;
-  SliceResult: SliceResultTable;
-  Quotation: QuotationTable;
-  QuotationItem: QuotationItemTable;
-  StatusHistory: StatusHistoryTable;
-  QuotationCounter: QuotationCounterTable;
-  AppSetting: AppSettingTable;
-  SlicerProfileUpload: SlicerProfileUploadTable;
-  jobs: JobsTable;
-  kv: KvTable;
-  kv_zset: KvZsetTable;
-  schema_migrations: SchemaMigrationsTable;
-}
-
-export type UploadedModel = Selectable<UploadedModelTable>;
-export type SliceResult = Selectable<SliceResultTable>;
-export type Quotation = Selectable<QuotationTable>;
-export type QuotationItem = Selectable<QuotationItemTable>;
-export type StatusHistory = Selectable<StatusHistoryTable>;
-export type AppSetting = Selectable<AppSettingTable>;
-export type SlicerProfileUpload = Selectable<SlicerProfileUploadTable>;
-export type Job = Selectable<JobsTable>;
-
-export type NewUploadedModel = Insertable<UploadedModelTable>;
-export type NewSliceResult = Insertable<SliceResultTable>;
-export type NewQuotation = Insertable<QuotationTable>;
-export type NewQuotationItem = Insertable<QuotationItemTable>;
-export type NewSlicerProfileUpload = Insertable<SlicerProfileUploadTable>;
-export type SliceResultUpdate = Updateable<SliceResultTable>;
-export type UploadedModelUpdate = Updateable<UploadedModelTable>;
+export type UploadedModel = UploadedModelTable;
+export type SliceResult = SliceResultTable;
+export type Quotation = QuotationTable;
+export type QuotationItem = QuotationItemTable;
+export type StatusHistory = StatusHistoryTable;
+export type AppSetting = AppSettingTable;
+export type SlicerProfileUpload = SlicerProfileUploadTable;
+export type Job = JobsTable;

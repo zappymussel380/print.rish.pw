@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { chmod, mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { db, json, transaction } from "@print/db";
+import { all, json, run, sql, transaction, type SlicerProfileUpload } from "@print/db";
 import {
   LAYER_HEIGHTS_UM,
   bedOf,
@@ -217,32 +217,17 @@ async function runTestSlices(batchId: string, tests: readonly TestSlice[], set: 
 }
 
 export async function markBatchFailed(batchId: string, message: string): Promise<void> {
-  await db()
-    .updateTable("SlicerProfileUpload")
-    .set({ status: "FAILED", error: message.slice(0, 2000), checkedAt: new Date() })
-    .where("batchId", "=", batchId)
-    .where("status", "in", ["PENDING", "TESTING"])
-    .execute();
+  run(sql`
+    UPDATE "SlicerProfileUpload" SET "status" = 'FAILED', "error" = ${message.slice(0, 2000)}, "checkedAt" = ${new Date()}
+    WHERE "batchId" = ${batchId} AND "status" IN ('PENDING', 'TESTING')`);
 }
 
 export async function processProfileBatch(batchId: string, deps: ProfileBatchDeps): Promise<void> {
-  const rows = await db()
-    .selectFrom("SlicerProfileUpload")
-    .select(["id", "slot", "presetName", "raw"])
-    .where("batchId", "=", batchId)
-    .where("status", "in", ["PENDING", "TESTING"])
-    .orderBy("createdAt", "asc")
-    .execute();
+  const rows = all<Pick<SlicerProfileUpload, "id" | "slot" | "presetName" | "raw">>(sql`
+    SELECT "id", "slot", "presetName", "raw" FROM "SlicerProfileUpload"
+    WHERE "batchId" = ${batchId} AND "status" IN ('PENDING', 'TESTING') ORDER BY "createdAt" ASC`);
   if (rows.length === 0) return;
-  await db()
-    .updateTable("SlicerProfileUpload")
-    .set({ status: "TESTING" })
-    .where(
-      "id",
-      "in",
-      rows.map((r) => r.id),
-    )
-    .execute();
+  run(sql`UPDATE "SlicerProfileUpload" SET "status" = 'TESTING' WHERE "id" IN ${sql.in(rows.map((r) => r.id))}`);
 
   try {
     const planned = planBatch(rows, deps.index());
@@ -259,12 +244,9 @@ export async function processProfileBatch(batchId: string, deps: ProfileBatchDep
       );
     }
     const slots = live.map((p) => p.slot);
-    const others = await db()
-      .selectFrom("SlicerProfileUpload")
-      .select(["id", "slot", "meta", "flattened"])
-      .where("status", "=", "ACTIVE")
-      .where("slot", "not in", slots)
-      .execute();
+    const others = all<Pick<SlicerProfileUpload, "id" | "slot" | "meta" | "flattened">>(sql`
+      SELECT "id", "slot", "meta", "flattened" FROM "SlicerProfileUpload"
+      WHERE "status" = 'ACTIVE' ${slots.length ? sql`AND "slot" NOT IN ${sql.in(slots)}` : sql.empty}`);
     const candidate: SetUpload[] = [
       ...others.flatMap((o) =>
         isProfileSlot(o.slot) && slotInScope(o.slot, deps.advanced) && o.flattened
@@ -285,17 +267,11 @@ export async function processProfileBatch(batchId: string, deps: ProfileBatchDep
     }
 
     const checkedAt = new Date();
-    await transaction(async (tx) => {
-      await tx
-        .updateTable("SlicerProfileUpload")
-        .set({ status: "RETIRED" })
-        .where("status", "=", "ACTIVE")
-        .where("slot", "in", slots)
-        .execute();
+    transaction(() => {
+      run(sql`UPDATE "SlicerProfileUpload" SET "status" = 'RETIRED' WHERE "status" = 'ACTIVE' AND "slot" IN ${sql.in(slots)}`);
       for (const p of live) {
-        await tx
-          .updateTable("SlicerProfileUpload")
-          .set({
+        run(sql`
+          UPDATE "SlicerProfileUpload" SET ${sql.set({
             status: "ACTIVE",
             slot: p.slot,
             flattened: json(p.flattened),
@@ -303,16 +279,13 @@ export async function processProfileBatch(batchId: string, deps: ProfileBatchDep
             testGrams: grams.get(p.id) ?? null,
             error: null,
             checkedAt,
-          })
-          .where("id", "=", p.id)
-          .execute();
+          })}
+          WHERE "id" = ${p.id}`);
       }
       for (const p of skipped) {
-        await tx
-          .updateTable("SlicerProfileUpload")
-          .set({ status: "SKIPPED", error: p.skipReason ?? null, checkedAt })
-          .where("id", "=", p.id)
-          .execute();
+        run(sql`
+          UPDATE "SlicerProfileUpload" SET "status" = 'SKIPPED', "error" = ${p.skipReason ?? null}, "checkedAt" = ${checkedAt}
+          WHERE "id" = ${p.id}`);
       }
     });
   } catch (error) {

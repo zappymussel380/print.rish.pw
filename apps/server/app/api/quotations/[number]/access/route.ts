@@ -1,4 +1,4 @@
-import { db } from "@print/db";
+import { get, sql } from "@print/db";
 import { guardMutation, jsonError, readJsonBody } from "@/lib/api-util";
 import {
   quotationAccessMatches,
@@ -31,11 +31,9 @@ export async function POST(
   const { number } = await ctx.params;
 
   const quotation = NUMBER_RE.test(number)
-    ? ((await db()
-        .selectFrom("Quotation")
-        .select(["accessToken", "accessTokenExpiresAt"])
-        .where("number", "=", number)
-        .executeTakeFirst()) ?? null)
+    ? (get<{ accessToken: string; accessTokenExpiresAt: Date }>(
+        sql`SELECT "accessToken", "accessTokenExpiresAt" FROM "Quotation" WHERE "number" = ${number}`,
+      ) ?? null)
     : null;
   const valid = quotationAccessMatches(
     typeof token === "string" ? token : "",

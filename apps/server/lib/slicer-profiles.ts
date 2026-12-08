@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { db, json } from "@print/db";
+import { all, insert, json, run, sql, transaction, type SlicerProfileUpload } from "@print/db";
 import {
   PROFILE_SLOTS,
   filamentPresetFacts,
@@ -72,13 +72,10 @@ export async function getSlicerProfilesState(): Promise<SlicerProfilesState> {
   const [printer, { customMaterials }, rows] = await Promise.all([
     getPrinterProfile(),
     getStoredCatalogAvailability(),
-    db()
-      .selectFrom("SlicerProfileUpload")
-      .select(["id", "batchId", "slot", "originalName", "presetName", "status", "error", "testGrams", "createdAt", "checkedAt"])
-      .where("status", "!=", "RETIRED")
-      .orderBy("createdAt", "desc")
-      .limit(200)
-      .execute(),
+    all<Omit<SlicerProfileUpload, "raw" | "flattened" | "meta">>(
+      sql`SELECT "id", "batchId", "slot", "originalName", "presetName", "status", "error", "testGrams", "createdAt", "checkedAt"
+          FROM "SlicerProfileUpload" WHERE "status" != 'RETIRED' ORDER BY "createdAt" DESC LIMIT 200`,
+    ),
   ]);
   // Density and starting generic of the live and in-test filament presets —
   // read here, so the browser never gets the presets themselves.
@@ -88,16 +85,16 @@ export async function getSlicerProfilesState(): Promise<SlicerProfilesState> {
   const factRows =
     factIds.length === 0
       ? []
-      : await db().selectFrom("SlicerProfileUpload").select(["id", "raw", "flattened"]).where("id", "in", factIds).execute();
+      : all<Pick<SlicerProfileUpload, "id" | "raw" | "flattened">>(
+          sql`SELECT "id", "raw", "flattened" FROM "SlicerProfileUpload" WHERE "id" IN ${sql.in(factIds)}`,
+        );
   const facts = new Map(factRows.map((r) => [r.id, filamentPresetFacts(r.raw, r.flattened)]));
   // Retired rows only matter for describing recent uploads that were replaced.
   const batchIds = [...new Set(rows.map((r) => r.batchId))].slice(0, RECENT_BATCHES);
-  const batchRows = await db()
-    .selectFrom("SlicerProfileUpload")
-    .select(["batchId", "slot", "originalName", "presetName", "status", "error", "createdAt"])
-    .where("batchId", "in", batchIds)
-    .orderBy("createdAt", "asc")
-    .execute();
+  const batchRows = all<Pick<SlicerProfileUpload, "batchId" | "slot" | "originalName" | "presetName" | "status" | "error" | "createdAt">>(
+    sql`SELECT "batchId", "slot", "originalName", "presetName", "status", "error", "createdAt"
+        FROM "SlicerProfileUpload" WHERE "batchId" IN ${sql.in(batchIds)} ORDER BY "createdAt" ASC`,
+  );
 
   const slots = PROFILE_SLOTS.filter((slot) => slotInScope(slot, advanced)).map((slot): SlicerProfileSlotState => {
     const live = rows.find((r) => r.slot === slot && r.status === "ACTIVE");
@@ -162,29 +159,27 @@ export async function getSlicerProfilesState(): Promise<SlicerProfilesState> {
 export async function queueProfileUpload(upload: ParsedUpload, originalName: string): Promise<void> {
   const batchId = randomUUID();
   if (upload.presets.length > 0) {
-    await db()
-      .insertInto("SlicerProfileUpload")
-      .values(
-        upload.presets.map((preset) => ({
+    transaction(() => {
+      for (const preset of upload.presets) {
+        insert("SlicerProfileUpload", {
           id: randomUUID(),
           batchId,
           slot: preset.slot,
           originalName,
           presetName: preset.name,
           raw: json(preset.raw),
-          status: "PENDING" as const,
-        })),
-      )
-      .execute();
+          status: "PENDING",
+        });
+      }
+    });
   }
   try {
     await getSlicerProfileQueue().add("test", { batchId }, { jobId: slicerProfileJobId(batchId) });
   } catch (error) {
-    await db()
-      .updateTable("SlicerProfileUpload")
-      .set({ status: "FAILED", error: "The test slice couldn't be queued. Try again in a minute.", checkedAt: new Date() })
-      .where("batchId", "=", batchId)
-      .execute();
+    run(
+      sql`UPDATE "SlicerProfileUpload" SET ${sql.set({ status: "FAILED", error: "The test slice couldn't be queued. Try again in a minute.", checkedAt: new Date() })}
+          WHERE "batchId" = ${batchId}`,
+    );
     throw error;
   }
 }
@@ -192,11 +187,6 @@ export async function queueProfileUpload(upload: ParsedUpload, originalName: str
 /** Put a slot back on the installed preset. */
 export async function revertToInstalled(slot: string): Promise<boolean> {
   if (!isProfileSlot(slot)) return false;
-  await db()
-    .updateTable("SlicerProfileUpload")
-    .set({ status: "RETIRED", checkedAt: new Date() })
-    .where("slot", "=", slot)
-    .where("status", "=", "ACTIVE")
-    .execute();
+  run(sql`UPDATE "SlicerProfileUpload" SET "status" = 'RETIRED', "checkedAt" = ${new Date()} WHERE "slot" = ${slot} AND "status" = 'ACTIVE'`);
   return true;
 }

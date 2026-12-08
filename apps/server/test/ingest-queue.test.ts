@@ -60,8 +60,8 @@ describe("ingest admission", () => {
 describe("ingest FIFO position", () => {
   it("counts the active job and older waiting jobs ahead", async () => {
     for (const id of ["active-ticket", "older-ticket", "target-ticket", "newer-ticket"]) await job(id);
-    const { db } = await import("@print/db");
-    await db().updateTable("jobs").set({ state: "active" }).where("id", "=", "active-ticket").execute();
+    const { run, sql } = await import("@print/db");
+    run(sql`UPDATE "jobs" SET "state" = 'active' WHERE "id" = 'active-ticket'`);
 
     await expect(getIngestCountAhead(queue, "target-ticket")).resolves.toBe(2);
   });

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { chmod, copyFile, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { db } from "@print/db";
+import { all, sql, type SlicerProfileUpload } from "@print/db";
 import {
   CUSTOM_FILAMENT_SLOTS,
   applyActiveProfiles,
@@ -33,9 +33,10 @@ const OLD_SET_GRACE_MS = 60 * 60 * 1000;
  *  — say, rows left from an install that was in advanced mode — is ignored. */
 /** Live presets in scope: every active slot in advanced mode, else only the
  *  shop's own materials' filament slots. */
-function liveProfiles() {
-  const query = db().selectFrom("SlicerProfileUpload").where("status", "=", "ACTIVE");
-  return config.advancedProfiles ? query : query.where("slot", "in", [...CUSTOM_FILAMENT_SLOTS]);
+function liveProfiles(): Pick<SlicerProfileUpload, "id" | "slot" | "meta">[] {
+  return all(sql`
+    SELECT "id", "slot", "meta" FROM "SlicerProfileUpload" WHERE "status" = 'ACTIVE'
+    ${config.advancedProfiles ? sql.empty : sql`AND "slot" IN ${sql.in([...CUSTOM_FILAMENT_SLOTS])}`}`);
 }
 
 /** The build volume models are packed onto and judged against: the owner's
@@ -44,7 +45,7 @@ function liveProfiles() {
  *  build volume, so no query is needed. */
 export async function activeBedMm(): Promise<PrinterProfileSpec["bedMm"]> {
   if (!config.advancedProfiles) return printerSpec.bedMm;
-  const rows = await liveProfiles().select(["id", "slot", "meta"]).execute();
+  const rows = liveProfiles();
   const live = rows.filter((r) => r.slot && slotInScope(r.slot, true));
   return applyActiveProfiles(printerSpec, live.map((r) => ({ ...r, slot: r.slot! }))).bedMm;
 }
@@ -53,32 +54,20 @@ export async function activeBedMm(): Promise<PrinterProfileSpec["bedMm"]> {
  *  uploads — the base with those presets swapped in, written once per revision
  *  to a slicer-readable directory under the work root. */
 export async function activeProfileSet(): Promise<ProfileSet> {
-  const ids = await liveProfiles().select(["id", "slot"]).execute();
+  const ids = liveProfiles();
   const live = ids.filter((r) => isProfileSlot(r.slot) && slotInScope(r.slot, config.advancedProfiles));
   if (live.length === 0) return BASE_PROFILE_SET;
   const dir = join(profileSetsRoot(), `r-${profileRevision(live.map((r) => r.id))}`);
   // Written already: only the small metadata is needed to describe it.
   if (await exists(dir)) {
-    const rows = await db()
-      .selectFrom("SlicerProfileUpload")
-      .select(["id", "slot", "meta"])
-      .where(
-        "id",
-        "in",
-        live.map((r) => r.id),
-      )
-      .execute();
+    const rows = all<Pick<SlicerProfileUpload, "id" | "slot" | "meta">>(
+      sql`SELECT "id", "slot", "meta" FROM "SlicerProfileUpload" WHERE "id" IN ${sql.in(live.map((r) => r.id))}`,
+    );
     return describeSet(dir, rows.map((r) => ({ ...r, slot: r.slot as ProfileSlot })));
   }
-  const rows = await db()
-    .selectFrom("SlicerProfileUpload")
-    .select(["id", "slot", "meta", "flattened"])
-    .where(
-      "id",
-      "in",
-      live.map((r) => r.id),
-    )
-    .execute();
+  const rows = all<Pick<SlicerProfileUpload, "id" | "slot" | "meta" | "flattened">>(
+    sql`SELECT "id", "slot", "meta", "flattened" FROM "SlicerProfileUpload" WHERE "id" IN ${sql.in(live.map((r) => r.id))}`,
+  );
   const set = await materialiseProfileSet(
     rows.map((r) => ({ id: r.id, slot: r.slot as ProfileSlot, meta: r.meta, flattened: (r.flattened ?? {}) as OrcaProfile })),
     dir,

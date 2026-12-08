@@ -97,7 +97,7 @@ export async function withLock<T>(
   const token = crypto.randomUUID();
   const deadline = Date.now() + waitMs;
 
-  while (!(await kv.kvSet(key, token, { ttlMs: leaseMs, nx: true }))) {
+  while (!kv.kvSet(key, token, { ttlMs: leaseMs, nx: true })) {
     if (Date.now() >= deadline) return null;
     await new Promise((resolve) => setTimeout(resolve, 75 + Math.floor(Math.random() * 75)));
   }
@@ -105,7 +105,11 @@ export async function withLock<T>(
   try {
     return await action();
   } finally {
-    await kv.kvDelIfEquals(key, token).catch(() => {});
+    try {
+      kv.kvDelIfEquals(key, token);
+    } catch {
+      // the lease expires on its own
+    }
   }
 }
 
@@ -124,7 +128,7 @@ export async function rateLimitBytes(
   const windowMs = windowSeconds * 1000;
   const slot = Math.floor(now / windowMs);
   const key = `rlb:${bucket}:${slot}:${subject}`;
-  const total = await kv.kvIncrBy(key, costBytes, { ttlMs: (windowSeconds + 5) * 1000 });
+  const total = kv.kvIncrBy(key, costBytes, { ttlMs: (windowSeconds + 5) * 1000 });
   return {
     allowed: total <= maxBytes,
     retryAfterSeconds: total <= maxBytes ? 0 : Math.max(1, Math.ceil((slot + 1) * windowMs / 1000 - now / 1000)),
@@ -142,23 +146,23 @@ export async function reserveStorageBytes(
   if (costBytes <= 0 || capacityBytes < costBytes) return null;
   const cost = Math.ceil(costBytes);
   const member = `${cost}:${crypto.randomUUID()}`;
-  return transaction(async () => {
+  return transaction(() => {
     const now = Date.now();
-    await kv.zRemUpTo(UPLOAD_STORAGE_RESERVATION_KEY, now);
+    kv.zRemUpTo(UPLOAD_STORAGE_RESERVATION_KEY, now);
     let total = 0;
-    for (const entry of await kv.zMembers(UPLOAD_STORAGE_RESERVATION_KEY, now)) {
+    for (const entry of kv.zMembers(UPLOAD_STORAGE_RESERVATION_KEY, now)) {
       const separator = entry.member.indexOf(":");
       if (separator > 0) total += Number(entry.member.slice(0, separator)) || 0;
     }
     if (total + cost > Math.floor(capacityBytes)) return null;
     // Score = expiry instant, so pruning "score <= now" drops expired holds.
-    await kv.zAdd(UPLOAD_STORAGE_RESERVATION_KEY, member, now + ttlSeconds * 1000, (ttlSeconds + 60) * 1000);
+    kv.zAdd(UPLOAD_STORAGE_RESERVATION_KEY, member, now + ttlSeconds * 1000, (ttlSeconds + 60) * 1000);
     return member;
   });
 }
 
 export async function releaseStorageReservation(member: string): Promise<void> {
-  await kv.zRem(UPLOAD_STORAGE_RESERVATION_KEY, member);
+  kv.zRem(UPLOAD_STORAGE_RESERVATION_KEY, member);
 }
 
 /**
@@ -173,11 +177,11 @@ export async function reserveRateLimit(
   windowSeconds: number,
 ): Promise<RateLimitReservation> {
   const key = `rl:${bucket}:${ip}`;
-  return transaction(async () => {
+  return transaction(() => {
     const now = Date.now();
     const windowStart = now - windowSeconds * 1000;
-    await kv.zRemUpTo(key, windowStart, now);
-    const members = await kv.zMembers(key, now);
+    kv.zRemUpTo(key, windowStart, now);
+    const members = kv.zMembers(key, now);
     if (members.length >= maxRequests) {
       const oldestTs = members[0]?.score ?? now;
       return {
@@ -186,7 +190,7 @@ export async function reserveRateLimit(
       };
     }
     const member = `${now}:${crypto.randomUUID()}`;
-    await kv.zAdd(key, member, now, windowSeconds * 1000);
+    kv.zAdd(key, member, now, windowSeconds * 1000);
     return { allowed: true, retryAfterSeconds: 0, member };
   });
 }
@@ -199,7 +203,7 @@ export async function releaseRateLimitReservation(
   subject: string,
   member: string,
 ): Promise<void> {
-  await kv.zRem(`rl:${bucket}:${subject}`, member);
+  kv.zRem(`rl:${bucket}:${subject}`, member);
 }
 
 export async function rateLimit(

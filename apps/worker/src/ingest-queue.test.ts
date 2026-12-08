@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { vi } from "@print/shared/test-vi";
-import { Queue, Worker, db, kv, type ActiveJob } from "@print/db";
+import { Queue, Worker, all, kv, sql, type ActiveJob, type UploadedModel } from "@print/db";
 import { useTestDatabase } from "@print/db/testing";
 import {
   INGEST_ADMISSION_KEY,
@@ -57,7 +57,7 @@ const PARSE = {
   sandbox: false,
 };
 const log = { info: vi.fn(), warn: vi.fn() } as never;
-const store = { zrem: (key: string, member: string) => kv.zRem(key, member) };
+const store = { zrem: async (key: string, member: string) => kv.zRem(key, member) };
 const sessionId = randomUUID();
 let cube = Buffer.alloc(0);
 let worker: Worker<IngestJobData, IngestJobResult> | undefined;
@@ -135,7 +135,7 @@ describe("worker upload ingest queue", () => {
           firstEntered.resolve();
           await firstRelease.promise;
         } else {
-          modelsBeforeSecond = (await db().selectFrom("UploadedModel").select("id").where("sessionId", "=", sessionId).execute()).length;
+          modelsBeforeSecond = all(sql`SELECT "id" FROM "UploadedModel" WHERE "sessionId" = ${sessionId}`).length;
         }
         return await processIngestJob(job, { store, log, parse: PARSE });
       } finally {
@@ -164,7 +164,7 @@ describe("worker upload ingest queue", () => {
     expect(maxActive).toBe(1);
     expect(modelsBeforeSecond).toBe(1);
 
-    const rows = await db().selectFrom("UploadedModel").selectAll().where("sessionId", "=", sessionId).execute();
+    const rows = all<UploadedModel>(sql`SELECT * FROM "UploadedModel" WHERE "sessionId" = ${sessionId}`);
     expect(rows.map((r) => r.originalName)).toEqual(["first-cube.stl"]);
     expect(firstJob.returnValue?.models[0]?.id).toBe(rows[0]!.id);
     await expect(access(rows[0]!.storedPath)).resolves.toBeFalsy();

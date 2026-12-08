@@ -1,4 +1,4 @@
-import { db, findModel, findQuotationWithItems, modelNotQuoted, newId, transaction, type QuotationStatus } from "@print/db";
+import { findModel, findQuotationWithItems, get, insert, modelNotQuoted, newId, run, sql, transaction, type QuotationStatus } from "@print/db";
 import { jsonError, readJsonBody, requireAdminApi } from "@/lib/api-util";
 import { assertSameOrigin } from "@/lib/security";
 import { modelPath, pdfPath, removeQuietly, thumbPath } from "@/lib/storage";
@@ -33,7 +33,7 @@ export async function PATCH(request: Request, ctx: { params: Promise<{ id: strin
     return jsonError(422, "BAD_STATUS", "Unknown status");
   }
 
-  const current = await db().selectFrom("Quotation").select("status").where("id", "=", id).executeTakeFirst();
+  const current = get<{ status: QuotationStatus }>(sql`SELECT "status" FROM "Quotation" WHERE "id" = ${id}`);
   if (!current) return jsonError(404, "NOT_FOUND", "Quotation not found");
 
   // A finished quotation can't be reopened. Retention is allowed to purge its
@@ -46,24 +46,18 @@ export async function PATCH(request: Request, ctx: { params: Promise<{ id: strin
   }
 
   if (current.status !== status) {
-    const transitioned = await transaction(async (tx) => {
+    const transitioned = transaction(() => {
       // Claim the exact state observed above. Without this predicate, two admin
       // requests can both read a non-terminal status, then a stale request can
       // overwrite a concurrently committed terminal status and reopen an order
       // whose retained files are already eligible for deletion.
       const now = new Date();
-      const claimed = await tx
-        .updateTable("Quotation")
-        .set({ status, updatedAt: now })
-        .where("id", "=", id)
-        .where("status", "=", current.status)
-        .executeTakeFirst();
-      if (Number(claimed.numUpdatedRows) !== 1) return false;
+      const claimed = run(
+        sql`UPDATE "Quotation" SET "status" = ${status}, "updatedAt" = ${now} WHERE "id" = ${id} AND "status" = ${current.status}`,
+      );
+      if (claimed.changes !== 1) return false;
 
-      await tx
-        .insertInto("StatusHistory")
-        .values({ id: newId(), quotationId: id, fromStatus: current.status, toStatus: status, note, createdAt: now })
-        .execute();
+      insert("StatusHistory", { id: newId(), quotationId: id, fromStatus: current.status, toStatus: status, note, createdAt: now });
       return true;
     });
     if (!transitioned) {
@@ -90,7 +84,7 @@ export async function DELETE(request: Request, ctx: { params: Promise<{ id: stri
 
   const modelIds = [...new Set(quotation.items.map((i) => i.modelId))];
 
-  await db().deleteFrom("Quotation").where("id", "=", id).execute(); // cascades items + history
+  run(sql`DELETE FROM "Quotation" WHERE "id" = ${id}`); // cascades items + history
   await removeQuietly(pdfPath(quotation.number));
 
   for (const modelId of modelIds) {
@@ -99,8 +93,8 @@ export async function DELETE(request: Request, ctx: { params: Promise<{ id: stri
     // Claim deletion atomically before touching files. A concurrent checkout
     // that attached this model after the quotation delete wins the race and
     // deletes nothing, so its durable model can never be unlinked underneath it.
-    const deleted = await db().deleteFrom("UploadedModel").where("id", "=", modelId).where(modelNotQuoted).executeTakeFirst();
-    if (Number(deleted.numDeletedRows) === 0) continue;
+    const deleted = run(sql`DELETE FROM "UploadedModel" WHERE "id" = ${modelId} AND ${modelNotQuoted}`);
+    if (deleted.changes === 0) continue;
     await removeQuietly(modelPath(model.id, model.format));
     await removeQuietly(thumbPath(model.id));
   }

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it } from "bun:test";
 import { vi } from "@print/shared/test-vi";
 import { startingPreset } from "@print/shared";
-import { db } from "@print/db";
+import { get, sql, type SlicerProfileUpload } from "@print/db";
 import { insertProfile, useTestDatabase } from "@print/db/testing";
 
 
@@ -59,7 +59,7 @@ async function pendingBatch(...rows: ReturnType<typeof row>[]) {
   for (const r of rows) await insertProfile({ ...r, batchId: BATCH, status: "PENDING", originalName: "x.json" });
 }
 const upload = async (id: string) =>
-  (await db().selectFrom("SlicerProfileUpload").selectAll().where("id", "=", id).executeTakeFirst())!;
+  get<SlicerProfileUpload>(sql`SELECT * FROM "SlicerProfileUpload" WHERE "id" = ${id}`)!;
 
 describe("planBatch", () => {
   it("resolves a user preset through the system preset it's based on", () => {
