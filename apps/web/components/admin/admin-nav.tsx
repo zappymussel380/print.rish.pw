@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
 import { LogOut } from "lucide-react";
 
 const SECTIONS = [
@@ -15,12 +15,11 @@ const SECTIONS = [
 /** The admin sections, as a row of links that scrolls sideways on a phone. */
 export function AdminNav() {
   const pathname = usePathname();
-  const router = useRouter();
-
   const logout = async () => {
     await fetch("/api/admin/logout", { method: "POST", headers: { "X-Requested-With": "XMLHttpRequest" } });
-    router.push("/admin/login");
-    router.refresh();
+    // The sign-in page is served by apps/server, not this app: a full load.
+    // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- served by apps/server, not a Next page
+    window.location.assign("/admin/login");
   };
 
   return (

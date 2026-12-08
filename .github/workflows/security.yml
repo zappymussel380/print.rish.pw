@@ -311,7 +311,7 @@ jobs:
           echo "stack did not become healthy" >&2
           exit 1
 
-      - name: Serve the public pages from the web image
+      - name: Serve the public pages from the api and web images
         run: |
           set -euo pipefail
           # Read the network off the running container rather than matching a
@@ -327,12 +327,24 @@ jobs:
             -s -o /dev/null -w '%{http_code}' "http://api:3001/api/admin/site")
           echo "$admin_api  /api/admin/site (API admin gate)"
           [ "$admin_api" = "401" ] || { echo "API admin gate did not refuse" >&2; exit 1; }
-          for path in / /quote /contact /faq /materials /pricing; do
-            code=$(docker run --rm --network "$net" curlimages/curl:8.11.1 \
-              -s -o /dev/null -w '%{http_code}' "http://web:3000${path}")
-            echo "$code  $path"
+          # Server-rendered by the Bun server, with the assets they link.
+          for path in / /contact /faq /materials /pricing /find-models /recent-prints /admin/login; do
+            page=$(docker run --rm --network "$net" curlimages/curl:8.11.1 -s -w '\n%{http_code}' "http://api:3001${path}")
+            code=$(printf '%s' "$page" | tail -n1)
+            echo "$code  $path (api)"
             [ "$code" = "200" ] || { echo "expected 200 for $path" >&2; exit 1; }
           done
+          for asset in $(printf '%s' "$page" | grep -o '/assets/[^"]*' | sort -u); do
+            code=$(docker run --rm --network "$net" curlimages/curl:8.11.1 \
+              -s -o /dev/null -w '%{http_code}' "http://api:3001${asset}")
+            echo "$code  $asset"
+            [ "$code" = "200" ] || { echo "expected 200 for $asset" >&2; exit 1; }
+          done
+          # Still the Next app.
+          code=$(docker run --rm --network "$net" curlimages/curl:8.11.1 \
+            -s -o /dev/null -w '%{http_code}' "http://web:3000/quote")
+          echo "$code  /quote (web)"
+          [ "$code" = "200" ] || { echo "expected 200 for /quote" >&2; exit 1; }
           admin=$(docker run --rm --network "$net" curlimages/curl:8.11.1 \
             -s -o /dev/null -w '%{http_code}' "http://web:3000/admin")
           echo "$admin  /admin (admin gate)"

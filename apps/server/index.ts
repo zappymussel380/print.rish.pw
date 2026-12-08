@@ -1,9 +1,11 @@
 /**
- * API server (Bun). Serves every /api/* route that the Next app used to; the
- * compose nginx sends /api/ here and everything else to Next.
+ * The Bun server: every /api/* route, the server-rendered public pages
+ * (./pages) and their /assets/. The compose nginx sends those paths here and
+ * the rest (the quote builder, the admin dashboard) to Next.
  */
 import { closeDatabase } from "@print/db";
 import { logger } from "./lib/logger";
+import { loadAssets } from "./pages/assets";
 import { handle } from "./server/router";
 
 const port = Number(process.env.PORT ?? 3001);
@@ -30,6 +32,8 @@ const server = Bun.serve({
 });
 
 logger.info({ port: server.port }, "api server listening");
+// Bundle the page scripts now rather than on the first page request.
+loadAssets().catch((error: unknown) => logger.error({ err: String(error) }, "client asset build failed"));
 
 let stopping = false;
 async function shutdown(signal: string) {
