@@ -328,7 +328,7 @@ jobs:
           echo "$admin_api  /api/admin/site (API admin gate)"
           [ "$admin_api" = "401" ] || { echo "API admin gate did not refuse" >&2; exit 1; }
           # Server-rendered by the Bun server, with the assets they link.
-          for path in / /contact /faq /materials /pricing /find-models /recent-prints /admin/login; do
+          for path in / /contact /faq /materials /pricing /find-models /recent-prints /admin/login /quote/details /quote; do
             page=$(docker run --rm --network "$net" curlimages/curl:8.11.1 -s -w '\n%{http_code}' "http://api:3001${path}")
             code=$(printf '%s' "$page" | tail -n1)
             echo "$code  $path (api)"
@@ -341,10 +341,6 @@ jobs:
             [ "$code" = "200" ] || { echo "expected 200 for $asset" >&2; exit 1; }
           done
           # Still the Next app.
-          code=$(docker run --rm --network "$net" curlimages/curl:8.11.1 \
-            -s -o /dev/null -w '%{http_code}' "http://web:3000/quote")
-          echo "$code  /quote (web)"
-          [ "$code" = "200" ] || { echo "expected 200 for /quote" >&2; exit 1; }
           admin=$(docker run --rm --network "$net" curlimages/curl:8.11.1 \
             -s -o /dev/null -w '%{http_code}' "http://web:3000/admin")
           echo "$admin  /admin (admin gate)"

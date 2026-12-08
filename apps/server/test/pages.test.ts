@@ -34,7 +34,7 @@ describe("html templates", () => {
 });
 
 describe("public pages", () => {
-  for (const path of ["/", "/pricing", "/materials", "/faq", "/contact", "/find-models", "/recent-prints", "/admin/login"]) {
+  for (const path of ["/", "/pricing", "/materials", "/faq", "/contact", "/find-models", "/recent-prints", "/admin/login", "/quote", "/quote/details"]) {
     it(`renders ${path}`, async () => {
       const response = await get(path);
       expect(response.status).toBe(200);
@@ -45,7 +45,8 @@ describe("public pages", () => {
       expect(body.startsWith("<!DOCTYPE html>")).toBe(true);
       expect(body).toContain('<main id="main">');
       // Every script is an external file: the CSP allows no inline script.
-      expect(body).not.toMatch(/<script(?![^>]*\bsrc=)[^>]*>/);
+      // (A JSON data block is not script.)
+      expect(body).not.toMatch(/<script(?![^>]*\bsrc=)(?![^>]*type="application\/json")[^>]*>/);
     });
   }
 
@@ -77,7 +78,44 @@ describe("public pages", () => {
   });
 });
 
+describe("quote builder pages", () => {
+  const data = (body: string) => {
+    const json = /<script type="application\/json" id="quote-data">([^<]*)<\/script>/.exec(body)?.[1];
+    if (!json) throw new Error("no quote-data block");
+    return JSON.parse(json) as { catalog: { materials: unknown[]; pricing: { setupFeePaise: number } }; maxModels: number };
+  };
+
+  it("hands the builder the live catalog and limits", async () => {
+    const body = await (await get("/quote")).text();
+    const page = data(body);
+    expect(page.catalog.materials.length).toBeGreaterThan(0);
+    expect(page.maxModels).toBeGreaterThan(0);
+    expect(body).toContain("data-dropzone");
+    expect(body).toContain('<a href="/quote" aria-current="page">Get a quote</a>');
+  });
+
+  it("renders the checkout shell", async () => {
+    const body = await (await get("/quote/details")).text();
+    expect(body).toContain("data-checkout-form");
+    expect(data(body).catalog.pricing.setupFeePaise).toBeGreaterThanOrEqual(0);
+  });
+});
+
 describe("assets", () => {
+  it("ship no zod to the browser", async () => {
+    // Zod is ~65 KB gzipped; public pages import only zod-free shared modules.
+    for (const path of ["/", "/contact", "/quote", "/quote/details"]) {
+      const body = await (await get(path)).text();
+      for (const src of [...body.matchAll(/<script[^>]*src="([^"]+)"/g)].map((m) => m[1]!)) {
+        const js = await (await get(src)).text();
+        const imports = [...js.matchAll(/from ?"(\.\/chunk-[^"]+)"/g)].map((m) => `/assets/${m[1]!.slice(2)}`);
+        for (const code of [js, ...(await Promise.all(imports.map(async (i) => (await get(i)).text())))]) {
+          expect(code).not.toMatch(/\$ZodType|ZodError|invalid_type/);
+        }
+      }
+    }
+  });
+
   it("serves the bundled scripts the pages link, immutably", async () => {
     const body = await (await get("/")).text();
     const scripts = [...body.matchAll(/<script[^>]*src="([^"]+)"/g)].map((m) => m[1]!);

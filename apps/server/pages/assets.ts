@@ -17,7 +17,7 @@ const PUBLIC_DIR = path.join(ROOT, "public");
 
 /** Module entry points under ./client, by name. theme-init is the one classic
  *  (blocking, non-module) script: it has to run before first paint. */
-const MODULE_ENTRIES = ["site", "contact", "showcase", "quotation", "login"] as const;
+const MODULE_ENTRIES = ["site", "contact", "showcase", "quotation", "login", "quote-builder", "quote-details"] as const;
 export type ClientEntry = (typeof MODULE_ENTRIES)[number];
 
 interface Asset {

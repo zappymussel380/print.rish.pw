@@ -1,7 +1,5 @@
 import type {
-  ColourId,
   IngestPublicFailure,
-  MaterialId,
   UploadedModelDto,
   UploadAcceptedDto,
   UploadTicketDto,
@@ -30,10 +28,6 @@ export const ACCEPT_ATTR = ACCEPTED_EXTENSIONS.join(",");
 export function hasAcceptedExtension(name: string): boolean {
   const lower = name.toLowerCase();
   return ACCEPTED_EXTENSIONS.some((ext) => lower.endsWith(ext));
-}
-
-export function defaultMaterialColour(): { material: MaterialId; colour: ColourId } {
-  return { material: "PLA", colour: "pitch-black" };
 }
 
 /**
@@ -165,6 +159,27 @@ export function uploadQueueMessage(
   }
   if (ahead === 0) return "Waiting for the processor. Your model is next.";
   return `Waiting for the processor. ${ahead} ${ahead === 1 ? "model" : "models"} ahead of you.`;
+}
+
+/** The session's uploaded models not yet in a quotation; null when the list could not be read. */
+export async function listSessionModels(): Promise<UploadedModelDto[] | null> {
+  try {
+    const res = await fetch("/api/models?include=models", { headers: { "X-Requested-With": "XMLHttpRequest" } });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { models?: UploadedModelDto[] };
+    return Array.isArray(data.models) ? data.models : [];
+  } catch {
+    return null;
+  }
+}
+
+/** Delete the session's unquoted models except `keep` (the ones on screen). */
+export async function clearSessionModels(keep: string[]): Promise<void> {
+  await fetch("/api/models", {
+    method: "DELETE",
+    headers: { "Content-Type": "application/json", "X-Requested-With": "XMLHttpRequest" },
+    body: JSON.stringify({ keep }),
+  });
 }
 
 export async function deleteModel(id: string): Promise<void> {

@@ -6,7 +6,7 @@ import {
   priceQuote,
   settingsKey,
 } from "@print/shared";
-import { type QuoteModel, type SliceState, sliceCacheKey } from "./quote-store";
+import { type QuoteModel, type SliceState, sliceCacheKey } from "./store";
 
 export interface LivePricing {
   breakdown: QuoteBreakdown | null;

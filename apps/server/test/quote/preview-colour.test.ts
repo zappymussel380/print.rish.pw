@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { previewColour, tintThumbPixels } from "@/lib/preview-colour";
+import { previewColour, tintThumbPixels } from "../../client/quote/preview-colour";
 
 describe("previewColour", () => {
   it("keeps mid colours, lifts near-black and tames white so shading still shows", () => {
