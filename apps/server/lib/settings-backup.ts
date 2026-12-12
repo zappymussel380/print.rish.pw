@@ -252,7 +252,7 @@ export async function restoreBackup(raw: unknown): Promise<RestoreReport> {
   const bad: string[] = [];
   const valid: Partial<Record<BackupSection, unknown>> = {};
   for (const [name, value] of Object.entries(sections)) {
-    if (!(name in BACKUP_SECTIONS)) {
+    if (!Object.hasOwn(BACKUP_SECTIONS, name)) {
       report.skipped.push({ what: name, why: "not a setting this install has" });
       continue;
     }
