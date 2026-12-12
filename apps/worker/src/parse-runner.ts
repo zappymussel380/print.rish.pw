@@ -206,6 +206,7 @@ async function runChild(
         PATH: process.env.PATH ?? "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
         LANG: process.env.LANG ?? "en_US.UTF-8",
         LC_ALL: process.env.LC_ALL ?? "en_US.UTF-8",
+        ...(process.env.TZ ? { TZ: process.env.TZ } : {}),
         // Bound the child's heap well under the worker cgroup, so a single
         // upload cannot grow into the memory the concurrent slice job needs.
         // Without it the ceiling is the whole cgroup, and the loser is

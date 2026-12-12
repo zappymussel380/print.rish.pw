@@ -12,6 +12,13 @@ not variables: they're written in docker-compose.yml itself (`image:`,
 `ports:`, `volumes:`, `mem_limit`/`memswap_limit`, and the `/tmp` tmpfs
 `size=`). Change them there.
 
+`TZ` is set in docker-compose.yml too (`environment:`, `Asia/Kolkata` by
+default): the container's local time, for every process in it — logs, nginx,
+the web, the worker, OrcaSlicer and the maintenance scripts. It must name a
+zone under `/usr/share/zoneinfo`; anything else falls back to UTC with a line
+in the log. Customer-facing dates (quotations, PDFs, backup names) are India
+time whatever it says.
+
 ## Core
 
 | Variable | Required | Default | Notes |

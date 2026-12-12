@@ -71,7 +71,8 @@ pnpm -r test                                    # bun test in every package
 ```
 
 Slicing needs OrcaSlicer and its sandbox, so run the real thing as the image:
-`docker compose up -d --build` builds and starts it on port 7654.
+`docker build -f docker/Dockerfile -t ghcr.io/mokshmridul/print-farm:latest .`
+builds it; `docker compose up -d` then starts it on port 7654.
 
 See [docs/SELF-HOSTING.md](docs/SELF-HOSTING.md) to run a shop and
 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for reverse proxies and production.

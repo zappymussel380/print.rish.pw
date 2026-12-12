@@ -101,4 +101,17 @@ describe("orcaChildEnv", () => {
       delete process.env.DATABASE_URL;
     }
   });
+
+  it("passes the container's time zone on, and only when it has one", () => {
+    const before = process.env.TZ;
+    try {
+      process.env.TZ = "Asia/Kolkata";
+      expect(orcaChildEnv(run).TZ).toBe("Asia/Kolkata");
+      delete process.env.TZ;
+      expect("TZ" in orcaChildEnv(run)).toBe(false);
+    } finally {
+      if (before === undefined) delete process.env.TZ;
+      else process.env.TZ = before;
+    }
+  });
 });

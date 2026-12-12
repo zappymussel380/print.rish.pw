@@ -22,9 +22,6 @@ services:
     # Pin a version with a tag such as :sha-c0a7057 (one per commit on main).
     image: ghcr.io/mokshmridul/print-farm:latest
     container_name: print-farm
-    build:
-      context: .
-      dockerfile: docker/Dockerfile
     ports:
       # Plain HTTP. Put your reverse proxy in front for HTTPS, and tell the shop
       # about it in admin → Settings → Server. On a server reachable from the
@@ -42,6 +39,10 @@ services:
     env_file:
       - path: .env
         required: false
+    environment:
+      # Local time for the container's logs (customer-facing dates are always
+      # India time). A zone name from /usr/share/zoneinfo.
+      TZ: Asia/Kolkata
     # OrcaSlicer passes 4 GB RSS on ~220 MB STLs, and a parse of a model at the
     # MAX_XML_ELEMENTS ceiling can take ~3.4 GB while a slice runs; the database,
     # web shares this limit too. Slicer and parse children run under

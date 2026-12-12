@@ -60,7 +60,7 @@ for the database.
 
 ```bash
 docker compose config --quiet
-docker compose pull            # or: docker compose build
+docker compose pull            # or build it: docker build -f docker/Dockerfile -t ghcr.io/mokshmridul/print-farm:latest .
 docker compose up -d
 docker compose ps              # wait for "healthy"
 docker compose logs --tail 80

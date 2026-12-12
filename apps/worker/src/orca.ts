@@ -157,6 +157,8 @@ export function orcaChildEnv(cwd: string): NodeJS.ProcessEnv {
     HOME: join(cwd, "home"),
     LANG: process.env.LANG ?? "en_US.UTF-8",
     LC_ALL: process.env.LC_ALL ?? "en_US.UTF-8",
+    // The container's local time zone (compose TZ), when it has one.
+    ...(process.env.TZ ? { TZ: process.env.TZ } : {}),
     XDG_RUNTIME_DIR: join(cwd, "xdg"),
     TMPDIR: join(cwd, "tmp"),
     // Not sensitive.

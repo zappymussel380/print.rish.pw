@@ -161,6 +161,23 @@ advanced_profiles() {
   fi
 }
 
+# Local time: TZ from the compose file (e.g. Asia/Kolkata), when it names a zone
+# this image has; otherwise UTC. Exported for this script and nginx (which keeps
+# TZ), and added by exec_with_env to every program it starts (web, worker,
+# migrations, sqlite_js), which pass it on to their own children.
+container_tz() {
+  local tz
+  tz=$(cenv TZ)
+  [ -n "$tz" ] || return 0
+  case "$tz" in
+    */../*|../*|/*|*[!A-Za-z0-9_+/-]*) ;;
+    *) [ -f "/usr/share/zoneinfo/$tz" ] && { printf '%s' "$tz"; return 0; } ;;
+  esac
+  log "TZ=$tz isn't a time zone this image knows (e.g. Asia/Kolkata); using UTC"
+}
+TZ_NAME=$(container_tz)
+if [ -n "$TZ_NAME" ]; then export TZ=$TZ_NAME; else unset TZ; fi
+
 svc_restart() { s6-svc -r "/run/service/$1"; }
 
 # root_keep SRC DEST — move a file the storage user wrote into a root-only
@@ -183,5 +200,7 @@ exec_with_env() {
   shift
   for v in $(compgen -e); do unset "$v" 2>/dev/null || true; done
   for kv in "${_env[@]}"; do export "${kv?}"; done
+  # The one variable every program gets: the container's local time zone.
+  if [ -n "${TZ_NAME:-}" ]; then export TZ=$TZ_NAME; fi
   exec "$cmd" "$@"
 }
