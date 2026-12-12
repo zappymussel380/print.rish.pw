@@ -163,8 +163,14 @@ ENV ORCA_VERSION=${ORCA_VERSION} \
 
 # OrcaSlicer runtime dependencies (GUI toolkit links even in CLI mode) + xvfb
 # for the virtual display; OpenCASCADE's DRAW harness (occt-draw) for STEP→STL
-# conversion in the parse sandbox; nginx in front.
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# conversion in the parse sandbox; nginx in front. The base's own packages are
+# upgraded first, so a security fix published after the base image (apt's
+# CVE-2026-109518, say) doesn't wait for a new base digest. The base also
+# carries Canonical's pebble service manager outside dpkg, built with an old Go
+# toolchain; s6 is this image's supervisor, so it goes.
+RUN apt-get update && apt-get upgrade -y --no-install-recommends \
+    && rm -f /usr/bin/pebble \
+    && apt-get install -y --no-install-recommends \
         ca-certificates \
         xvfb \
         libgl1 \
