@@ -32,7 +32,7 @@ const mocks = vi.hoisted(() => ({
 
 
 vi.mock("./config.js", async () => ({ ...__actual[0], ...(await (async () => ({
-  printerSpec: (await import("@print/shared")).DEFAULT_PRINTER_SPEC,
+  printerSpec: { ...(await import("@print/shared")).UNCONFIGURED_PRINTER_SPEC, bedMm: [256, 256, 256] },
   config: {
     get uploadDir() {
       return mocks.state.dir;

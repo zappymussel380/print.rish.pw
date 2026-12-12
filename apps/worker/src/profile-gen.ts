@@ -1,26 +1,36 @@
 /**
  * Printer profiles for self-hosted shops: turn any single-extruder, 0.4 mm
  * printer that OrcaSlicer ships into the standalone profile set the worker
- * slices with — one machine profile, a process profile per layer height and a
- * filament profile per material tier — plus `printer.json`, the printer's
- * description for the rest of the app (build volume, plate per material …).
+ * slices with — one machine profile and a process profile per layer height —
+ * plus `printer.json`, the printer's description for the rest of the app
+ * (build volume, …). There are no filament profiles: every material is sold
+ * only once the owner's own OrcaSlicer filament preset for it is live.
  *
  *   node dist/profile-gen.js list [profilesRoot]
- *   node dist/profile-gen.js generate "<machine preset name>" <outDir> [--multi-material] [--name "<shown name>"] [profilesRoot]
+ *   node dist/profile-gen.js generate "<machine preset name>" <outDir> [--multi-material] [--placeholder] [--name "<shown name>"] [profilesRoot]
  *
- * The Orca CLI does not resolve `inherits`, so every profile is flattened. A
- * preset's parent may live in another vendor's folder (OrcaFilamentLibrary
- * generics are everyone's fallback), so the index spans every vendor.
- * The Bambu Lab A1 keeps the hand-tuned Numakers set committed in
- * apps/worker/profiles instead (scripts/overlay-numakers-profiles.py).
+ * The Orca CLI does not resolve `inherits` or `include`, so every profile is
+ * flattened the way OrcaSlicer itself loads a system preset: the parent's whole
+ * chain, then each `include`d template's own settings in the order listed, then
+ * the preset's own keys. A preset's parent may live in another vendor's folder
+ * (OrcaFilamentLibrary generics are everyone's fallback), so the index spans
+ * every vendor.
+ *
+ * It reads the presets as JSON. OrcaSlicer 2.5's AppImage ships them only as
+ * compiled per-vendor caches (`<vendor>.opc`), so the image carries the same
+ * release's JSON presets beside it, at DEFAULT_PROFILES_ROOT (docker/Dockerfile).
+ *
+ * `--placeholder` marks the set as a generic stand-in (own-presets mode before
+ * the owner's printer preset is live): the shop takes no quotes with it.
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync, copyFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   LAYER_HEIGHTS_UM,
   MATERIAL_IDS,
   bedOf,
+  STAND_IN_PRINTER_NAME,
   cleanProfile,
   firstValue as first,
   plateFor,
@@ -37,8 +47,43 @@ interface IndexEntry {
   path: string;
 }
 
-export const DEFAULT_PROFILES_ROOT = "/opt/orca/resources/profiles";
-export const A1_MACHINE = "Bambu Lab A1 0.4 nozzle";
+export const DEFAULT_PROFILES_ROOT = "/opt/orca-profiles";
+
+/** The plate a material prints on until its own filament preset says. */
+const DEFAULT_PLATE = "Textured PEI Plate";
+
+/** Preset metadata — never configuration, so an `include` never carries it in.
+ *  (The keys OrcaSlicer's JSON loader keeps out of a preset's config.) */
+const PRESET_META_KEYS = new Set([
+  "version",
+  "is_custom_defined",
+  "url",
+  "name",
+  "type",
+  "setting_id",
+  "filament_id",
+  "from",
+  "description",
+  "instantiation",
+  "inherits",
+  "include",
+  "renamed_from",
+  "__vendor",
+]);
+
+/** A preset's `include` list (one name or an array), removed from it. */
+function takeIncludes(profile: Profile): string[] {
+  const raw = profile.include;
+  delete profile.include;
+  if (raw === undefined || raw === null) return [];
+  return (Array.isArray(raw) ? raw : [raw]).filter((n): n is string => typeof n === "string" && n.length > 0);
+}
+
+function configOf(profile: Profile): Profile {
+  const out: Profile = {};
+  for (const [key, value] of Object.entries(profile)) if (!PRESET_META_KEYS.has(key)) out[key] = value;
+  return out;
+}
 
 // ── Index + flattening ────────────────────────────────────────────────────────
 export class ProfileIndex {
@@ -84,7 +129,8 @@ export class ProfileIndex {
     return { profile: JSON.parse(readFileSync(hit.path, "utf8")) as Profile, vendor: hit.vendor };
   }
 
-  /** The preset with its whole `inherits` chain merged (child keys win). */
+  /** The preset with its whole `inherits` chain merged, its `include`d
+   *  templates layered over that in order, and its own keys on top. */
   flatten(kind: Kind, name: string, preferVendor?: string, seen: string[] = []): Profile & { __vendor: string } {
     if (seen.includes(name)) throw new Error(`inheritance cycle: ${[...seen, name].join(" -> ")}`);
     const found = this.raw(kind, name, preferVendor);
@@ -92,29 +138,38 @@ export class ProfileIndex {
     const { profile, vendor } = found;
     const parent = typeof profile.inherits === "string" && profile.inherits ? profile.inherits : null;
     delete profile.inherits;
+    const includes = takeIncludes(profile);
     const merged = parent ? this.flatten(kind, parent, vendor, [...seen, name]) : { __vendor: vendor };
+    for (const include of includes) {
+      Object.assign(merged, configOf(this.flatten(kind, include, vendor, [...seen, name])));
+    }
     return Object.assign(merged, profile, { __vendor: vendor });
   }
 
   /** A preset that isn't in the index — one the owner uploaded — with its
-   *  `inherits` chain resolved: first against presets uploaded with it (a
-   *  bundle), then against the presets this OrcaSlicer ships. */
+   *  `inherits` chain and `include`s resolved: first against presets uploaded
+   *  with it (a bundle), then against the presets this OrcaSlicer ships. */
   flattenPreset(kind: Kind, preset: Profile, peers: readonly Profile[] = [], seen: string[] = []): Profile {
     const name = String(preset.name ?? "");
     if (seen.includes(name)) throw new Error(`inheritance cycle: ${[...seen, name].join(" -> ")}`);
     const own: Profile = { ...preset };
     const parent = typeof own.inherits === "string" && own.inherits ? own.inherits : null;
     delete own.inherits;
-    if (!parent) return own;
-    const peer = peers.find((p) => p !== preset && p.name === parent);
-    if (peer) return Object.assign(this.flattenPreset(kind, peer, peers, [...seen, name]), own);
-    if (!this.raw(kind, parent)) {
-      throw new Error(
-        `"${name}" is based on "${parent}", which isn't one of the presets this OrcaSlicer ships. ` +
-          "Export it together with the preset it's based on (as a bundle), or pick a system preset as its parent.",
-      );
-    }
-    return Object.assign(this.flatten(kind, parent), own);
+    const includes = takeIncludes(own);
+    const resolve = (ref: string, role: string): Profile => {
+      const peer = peers.find((p) => p !== preset && p.name === ref);
+      if (peer) return this.flattenPreset(kind, peer, peers, [...seen, name]);
+      if (!this.raw(kind, ref)) {
+        throw new Error(
+          `"${name}" ${role} "${ref}", which isn't one of the presets this OrcaSlicer ships. ` +
+            "Export it together with the preset it's based on (as a bundle), or pick a system preset as its parent.",
+        );
+      }
+      return this.flatten(kind, ref);
+    };
+    const merged: Profile = parent ? resolve(parent, "is based on") : {};
+    for (const include of includes) Object.assign(merged, configOf(resolve(include, "includes")));
+    return Object.assign(merged, own);
   }
 
   /** Every instantiable preset of a kind, flattened. */
@@ -206,26 +261,6 @@ const PROCESS_PREFERENCE: Record<number, RegExp> = {
   200: /standard/i,
 };
 
-const OTHER_PLACEHOLDER = { types: ["PETG", "PET"], name: /\bGeneric PETG\b/i, exclude: /cf|hf|gf/i };
-
-/** What each tier slices as when the printer has no hand-tuned preset. */
-export const TIER_FILAMENTS: Record<MaterialId, { types: string[]; name: RegExp; exclude?: RegExp }> = {
-  PLA: { types: ["PLA"], name: /\bGeneric PLA\b/i, exclude: /silk|matte|high speed|cf|glow|wood|marble|metal|\+/i },
-  PLA_AESTHETIC: { types: ["PLA"], name: /silk/i },
-  PLA_CF: { types: ["PLA-CF"], name: /cf/i },
-  PETG: { types: ["PETG", "PET"], name: /\bGeneric PETG\b/i, exclude: /cf|hf|gf/i },
-  PETG_PREMIUM: { types: ["PETG-CF", "PETG", "PET"], name: /petg[- ]?cf/i },
-  ABS: { types: ["ABS"], name: /\bGeneric ABS\b/i, exclude: /gf|cf/i },
-  ASA: { types: ["ASA"], name: /\bGeneric ASA\b/i, exclude: /gf|cf|aero/i },
-  TPU: { types: ["TPU"], name: /\bGeneric TPU\b/i, exclude: /for ams|\d{2}a/i },
-  // The shop's own materials: a placeholder so every set is complete. The owner
-  // replaces it in admin, and a slot isn't offered until they have.
-  OTHER_1: OTHER_PLACEHOLDER,
-  OTHER_2: OTHER_PLACEHOLDER,
-  OTHER_3: OTHER_PLACEHOLDER,
-  OTHER_4: OTHER_PLACEHOLDER,
-};
-
 function pickProcess(
   presets: Profile[],
   machineName: string,
@@ -238,26 +273,6 @@ function pickProcess(
   );
   const preferred = fits.filter((p) => PROCESS_PREFERENCE[layerUm]!.test(String(p.name)));
   return (preferred.length ? preferred : fits).sort((a, b) => String(a.name).length - String(b.name).length)[0] ?? null;
-}
-
-function pickFilament(
-  filaments: (Profile & { __vendor: string })[],
-  tier: MaterialId,
-  machineName: string,
-  machine: Profile & { __vendor: string },
-): Profile | null {
-  const rule = TIER_FILAMENTS[tier];
-  const candidates = filaments.filter(
-    (f) =>
-      rule.types.includes(first(f.filament_type)) &&
-      rule.name.test(String(f.name)) &&
-      !(rule.exclude?.test(String(f.name)) ?? false) &&
-      isCompatible(f, machineName, machine),
-  );
-  const rank = (f: Profile & { __vendor: string }) =>
-    (f.__vendor === machine.__vendor ? 0 : f.__vendor === "OrcaFilamentLibrary" ? 1 : 2) * 10 +
-    (/^generic/i.test(String(f.name)) ? 0 : 1);
-  return candidates.sort((a, b) => rank(a) - rank(b) || String(a.name).length - String(b.name).length)[0] ?? null;
 }
 
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
@@ -273,13 +288,13 @@ export function generateProfiles(
   machineName: string,
   multiMaterial: boolean,
   displayName?: string,
+  placeholder = false,
 ): GeneratedSet {
   const machine = index.flatten("machine", machineName);
   const choice = listPrinters(index).find((p) => p.machine === machineName);
   if (!choice) throw new Error(`${machineName} is not a single-extruder 0.4 mm printer this shop can quote for`);
 
   const processes = [...index.instantiable("process")];
-  const filaments = [...index.instantiable("filament")];
   const files: Record<string, Profile> = {};
   files["machine.json"] = cleanProfile(machine, "machine", machineName, machineName);
 
@@ -305,29 +320,24 @@ export function generateProfiles(
     files[`process.${(um / 1000).toFixed(2)}.json`] = cleanProfile(preset, "process", label, machineName);
   }
 
-  const plates = {} as Record<MaterialId, string>;
-  const sources = {} as Record<MaterialId, string>;
-  for (const tier of MATERIAL_IDS) {
-    const preset = pickFilament(filaments, tier, machineName, machine);
-    if (!preset) throw new Error(`${machineName}: no filament preset for ${tier}`);
-    const density = Number(first(preset.filament_density));
-    if (!(density > 0)) throw new Error(`${machineName}: ${String(preset.name)} has no density`);
-    files[`filament.${slug(tier)}.json`] = cleanProfile(preset, "filament", `${String(preset.name)} (${tier})`, machineName);
-    plates[tier] = plateFor(preset);
-    sources[tier] = String(preset.name);
-  }
+  // No filament presets: there are no built-in ones. Each material is sold
+  // only once the owner's own filament preset is live, and that preset brings
+  // the plate it prints on.
+  const plates = Object.fromEntries(MATERIAL_IDS.map((m) => [m, DEFAULT_PLATE])) as Record<MaterialId, string>;
 
   const spec: PrinterProfileSpec = {
     id: slug(machineName),
     machine: machineName,
-    name: displayName || choice.model,
+    // A stand-in is never named after the generic printer it's made from: the
+    // owner's own printer preset names it once live.
+    name: displayName || (placeholder ? STAND_IN_PRINTER_NAME : choice.model),
     vendor: choice.vendor,
     nozzleMm: 0.4,
     bedMm: choice.bedMm,
     multiMaterial,
     plates,
-    filamentPresets: sources,
     generated: true,
+    ...(placeholder ? { placeholder: true } : {}),
   };
   return { spec, files };
 }
@@ -341,22 +351,16 @@ export function writeProfileSet(set: GeneratedSet, outDir: string) {
   writeFileSync(join(outDir, "printer.json"), `${JSON.stringify(set.spec, null, 2)}\n`, { mode: 0o644 });
 }
 
-/** The A1 keeps the committed, hand-tuned Numakers set; only printer.json is new. */
-export function writeA1Set(committedDir: string, outDir: string, multiMaterial: boolean, spec: PrinterProfileSpec) {
-  mkdirSync(outDir, { recursive: true, mode: 0o755 });
-  for (const name of readdirSync(committedDir)) {
-    if (name.endsWith(".json") && name !== "printer.json") copyFileSync(join(committedDir, name), join(outDir, name));
-  }
-  writeFileSync(join(outDir, "printer.json"), `${JSON.stringify({ ...spec, multiMaterial }, null, 2)}\n`, { mode: 0o644 });
-}
-
 // ── CLI ───────────────────────────────────────────────────────────────────────
 export async function main(argv: string[]) {
   const [command, ...rest] = argv;
   const multi = rest.includes("--multi-material");
+  const placeholder = rest.includes("--placeholder");
   const nameAt = rest.indexOf("--name");
   const displayName = nameAt >= 0 ? rest[nameAt + 1]?.trim().slice(0, 120) : undefined;
-  const args = rest.filter((a, i) => a !== "--multi-material" && (nameAt < 0 || (i !== nameAt && i !== nameAt + 1)));
+  const args = rest.filter(
+    (a, i) => a !== "--multi-material" && a !== "--placeholder" && (nameAt < 0 || (i !== nameAt && i !== nameAt + 1)),
+  );
   if (command === "list") {
     const index = new ProfileIndex(args[0] ?? DEFAULT_PROFILES_ROOT);
     for (const p of listPrinters(index)) {
@@ -366,34 +370,20 @@ export async function main(argv: string[]) {
   }
   if (command === "generate" && args[0] && args[1]) {
     const [machineName, outDir, root] = args as [string, string, string?];
-    if (machineName === A1_MACHINE) {
-      const { DEFAULT_PRINTER_SPEC } = await import("@print/shared");
-      // Never config.profilesDir: the installer runs this with PROFILES_DIR
-      // pointing at the shop's own set — the very dir being replaced.
-      const { COMMITTED_PROFILES_DIR } = await import("./config.js");
-      writeA1Set(COMMITTED_PROFILES_DIR, outDir, multi, {
-        ...DEFAULT_PRINTER_SPEC,
-        ...(displayName ? { name: displayName } : {}),
-      });
-      process.stdout.write(`Bambu Lab A1: using the committed Numakers profiles\n`);
-      return;
-    }
-    const set = generateProfiles(new ProfileIndex(root ?? DEFAULT_PROFILES_ROOT), machineName, multi, displayName);
+    const set = generateProfiles(new ProfileIndex(root ?? DEFAULT_PROFILES_ROOT), machineName, multi, displayName, placeholder);
     writeProfileSet(set, outDir);
-    process.stdout.write(
-      `${set.spec.name}: ${Object.keys(set.files).length} profiles, bed ${set.spec.bedMm.join("×")} mm\n` +
-        Object.entries(set.spec.filamentPresets ?? {})
-          .map(([tier, preset]) => `  ${tier.padEnd(13)} ${preset} (${set.spec.plates[tier as MaterialId]})`)
-          .join("\n") +
-        "\n",
-    );
+    process.stdout.write(`${set.spec.name}: ${Object.keys(set.files).length} profiles, bed ${set.spec.bedMm.join("×")} mm\n`);
     return;
   }
-  process.stderr.write('usage: profile-gen.js list [root] | generate "<machine>" <outDir> [--multi-material] [--name "<shown name>"] [root]\n');
+  process.stderr.write('usage: profile-gen.js list [root] | generate "<machine>" <outDir> [--multi-material] [--placeholder] [--name "<shown name>"] [root]\n');
   process.exitCode = 64;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+// The worker bundle (dist/index.js) inlines this module through profile-test,
+// and there import.meta.url is the bundle's own URL, so the URL check alone
+// would run this CLI inside the worker. Require the entry file to be this one.
+const entry = process.argv[1] ?? "";
+if (/profile-gen\.[cm]?[jt]s$/.test(entry) && import.meta.url === pathToFileURL(entry).href) {
   main(process.argv.slice(2)).catch((err: unknown) => {
     process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
     process.exitCode = 1;

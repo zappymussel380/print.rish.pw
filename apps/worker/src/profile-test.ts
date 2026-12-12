@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
-import { chmod, mkdir, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { all, json, run, sql, transaction, type SlicerProfileUpload } from "@print/db";
 import {
   LAYER_HEIGHTS_UM,
   bedOf,
+  cleanProfile,
   firstValue,
   isProfileSlot,
   plateFor,
@@ -12,6 +13,7 @@ import {
   slotKind,
   slotLayerUm,
   slotMaterial,
+  slotFileName,
   slotMismatch,
   slotInScope,
   type LayerHeightUm,
@@ -44,6 +46,7 @@ export interface UploadRow {
   slot: string | null;
   presetName: string;
   raw: unknown;
+  source?: string;
 }
 
 export interface PlannedUpload {
@@ -76,9 +79,11 @@ function metaFor(flat: OrcaProfile, slot: ProfileSlot | null, presetName: string
 
 /** Resolve and place every preset in a batch, without touching disk or DB.
  *  Presets the owner aimed at a slot go first; a bundle's process presets then
- *  take the layer height they print at, if it's one we quote and still free. */
-export function planBatch(rows: readonly UploadRow[], index: Flattener): PlannedUpload[] {
-  const raws = rows.map((r) => r.raw as OrcaProfile);
+ *  take the layer height they print at, if it's one we quote and still free.
+ *  `peers` are further presets a preset may build on (the profiles folder's,
+ *  for a batch from it); only the batch's own rows are placed. */
+export function planBatch(rows: readonly UploadRow[], index: Flattener, peers: readonly OrcaProfile[] = []): PlannedUpload[] {
+  const raws = [...rows.map((r) => r.raw as OrcaProfile), ...peers];
   const taken = new Set<ProfileSlot>();
   const ordered = [...rows].sort((a, b) => Number(!isProfileSlot(a.slot)) - Number(!isProfileSlot(b.slot)));
   return ordered.map((row) => {
@@ -120,14 +125,15 @@ export interface TestSlice {
   ids: string[];
 }
 
-/** The slices that prove a batch: the printer at 0.20 mm in PLA, each process
- *  at its height in PLA, each filament at 0.20 mm — one slice per combination. */
-export function testSlicesFor(live: readonly PlannedUpload[]): TestSlice[] {
+/** The slices that prove a batch: the printer at 0.20 mm and each process at
+ *  its height, in `filament` (one of the owner's, or the test-only reference),
+ *  and each filament at 0.20 mm — one slice per combination. */
+export function testSlicesFor(live: readonly PlannedUpload[], filament: MaterialId = "PLA"): TestSlice[] {
   const tests = new Map<string, TestSlice>();
   for (const upload of live) {
     if (!upload.slot) continue;
     const um: LayerHeightUm = slotLayerUm(upload.slot) ?? 200;
-    const material: MaterialId = slotMaterial(upload.slot) ?? "PLA";
+    const material: MaterialId = slotMaterial(upload.slot) ?? filament;
     const key = `${um}:${material}`;
     const test = tests.get(key) ?? {
       settings: { material, layerHeightUm: um, infillPct: 15, supports: "off" },
@@ -163,13 +169,20 @@ export function cubeStl(size = 20): Buffer {
   return out;
 }
 
+/** OrcaSlicer's universal PLA, used only to test-slice a printer or process
+ *  preset when the owner has no filament live yet. Written into the throwaway
+ *  test set alone: it is never sold, quoted or sliced with for a customer. */
+export const REFERENCE_FILAMENT = "Generic PLA @System";
+
 export interface ProfileBatchDeps {
   index: () => Flattener;
   slice?: typeof runSlice;
-  /** Advanced mode: every slot may be uploaded. Otherwise only the shop's own
-   *  materials' filament slots (slotInScope) — its printer and stock materials
-   *  keep the profiles the installer generated. */
+  /** Advanced mode: every slot may be uploaded. Otherwise only filament slots
+   *  (slotInScope) — the printer and its processes keep the profiles generated
+   *  for the printer picked from OrcaSlicer's list. */
   advanced: boolean;
+  /** The profiles folder's presets, as parents for a batch from it. */
+  folderPeers?: () => Promise<OrcaProfile[]>;
 }
 
 let sharedIndex: ProfileIndex | null = null;
@@ -216,6 +229,16 @@ async function runTestSlices(batchId: string, tests: readonly TestSlice[], set: 
   return grams;
 }
 
+/** Put the reference filament in a test set as `material`'s preset. */
+async function writeReferenceFilament(set: ProfileSet, index: Flattener, material: MaterialId): Promise<void> {
+  const machine = JSON.parse(await readFile(join(set.dir, set.machineFile), "utf8")) as OrcaProfile;
+  const machineName = String(machine.name ?? set.spec.machine);
+  const flat = index.flattenPreset("filament", { name: "Reference PLA (test only)", inherits: REFERENCE_FILAMENT }, []);
+  const file = join(set.dir, slotFileName(`filament:${material}`, set.machineFile));
+  await writeFile(file, JSON.stringify(cleanProfile(flat, "filament", "Reference PLA (test only)", machineName)), { mode: 0o644 });
+  await chmod(file, 0o644);
+}
+
 export async function markBatchFailed(batchId: string, message: string): Promise<void> {
   run(sql`
     UPDATE "SlicerProfileUpload" SET "status" = 'FAILED', "error" = ${message.slice(0, 2000)}, "checkedAt" = ${new Date()}
@@ -223,15 +246,16 @@ export async function markBatchFailed(batchId: string, message: string): Promise
 }
 
 export async function processProfileBatch(batchId: string, deps: ProfileBatchDeps): Promise<void> {
-  const rows = all<Pick<SlicerProfileUpload, "id" | "slot" | "presetName" | "raw">>(sql`
-    SELECT "id", "slot", "presetName", "raw" FROM "SlicerProfileUpload"
+  const rows = all<Pick<SlicerProfileUpload, "id" | "slot" | "presetName" | "raw" | "source">>(sql`
+    SELECT "id", "slot", "presetName", "raw", "source" FROM "SlicerProfileUpload"
     WHERE "batchId" = ${batchId} AND "status" IN ('PENDING', 'TESTING') ORDER BY "createdAt" ASC`);
   if (rows.length === 0) return;
   run(sql`UPDATE "SlicerProfileUpload" SET "status" = 'TESTING' WHERE "id" IN ${sql.in(rows.map((r) => r.id))}`);
 
   try {
-    const planned = planBatch(rows, deps.index());
-    const live = planned.filter((p): p is PlannedUpload & { slot: ProfileSlot } => p.slot !== null);
+    const peers = rows.some((r) => r.source === "folder") && deps.folderPeers ? await deps.folderPeers() : [];
+    const planned = planBatch(rows, deps.index(), peers);
+    let live = planned.filter((p): p is PlannedUpload & { slot: ProfileSlot } => p.slot !== null);
     const skipped = planned.filter((p) => p.slot === null);
     if (live.length === 0) {
       throw new ProfileBatchError(skipped[0]?.skipReason ?? "Nothing in this upload could be used.");
@@ -240,13 +264,24 @@ export async function processProfileBatch(batchId: string, deps: ProfileBatchDep
     const outOfScope = live.find((p) => !slotInScope(p.slot, deps.advanced));
     if (outOfScope) {
       throw new ProfileBatchError(
-        "Only your own materials' filament presets can be uploaded on this install. Your printer and the other materials use the profiles the installer set up (advanced mode changes that).",
+        "Only filament presets can be uploaded on this install. Your printer and its processes use the profiles made for the printer picked when installing (advanced mode changes that).",
       );
     }
+    const active = all<Pick<SlicerProfileUpload, "id" | "slot" | "meta" | "flattened" | "source">>(sql`
+      SELECT "id", "slot", "meta", "flattened", "source" FROM "SlicerProfileUpload" WHERE "status" = 'ACTIVE'`);
+    // An upload never replaces what the profiles folder fills: the web refuses
+    // those slots up front, and a bundle's process presets — placed only here —
+    // are skipped when their height comes from the folder.
+    if (!rows.some((r) => r.source === "folder")) {
+      const folder = new Set(active.filter((a) => a.source === "folder").map((a) => a.slot));
+      for (const p of live.filter((l) => folder.has(l.slot))) {
+        skipped.push({ ...p, slot: null, skipReason: `Skipped: ${slotLabel(p.slot)} — that comes from the profiles folder on the server.` });
+      }
+      live = live.filter((l) => !folder.has(l.slot));
+      if (live.length === 0) throw new ProfileBatchError(skipped[skipped.length - 1]!.skipReason!);
+    }
     const slots = live.map((p) => p.slot);
-    const others = all<Pick<SlicerProfileUpload, "id" | "slot" | "meta" | "flattened">>(sql`
-      SELECT "id", "slot", "meta", "flattened" FROM "SlicerProfileUpload"
-      WHERE "status" = 'ACTIVE' ${slots.length ? sql`AND "slot" NOT IN ${sql.in(slots)}` : sql.empty}`);
+    const others = active.filter((a) => !(slots as readonly (string | null)[]).includes(a.slot));
     const candidate: SetUpload[] = [
       ...others.flatMap((o) =>
         isProfileSlot(o.slot) && slotInScope(o.slot, deps.advanced) && o.flattened
@@ -259,9 +294,17 @@ export async function processProfileBatch(batchId: string, deps: ProfileBatchDep
     const dir = join(profileSetsRoot(), `test-${batchId}`);
     await rm(dir, { recursive: true, force: true });
     const set = await materialiseProfileSet(candidate, dir);
+    // Printer and process presets are proved with one of the owner's live
+    // filaments; with none yet, with the test-only reference filament.
+    const owned = candidate.flatMap((c) => slotMaterial(c.slot) ?? []);
+    const filament: MaterialId = owned.includes("PLA") ? "PLA" : (owned[0] ?? "PLA");
+    const tests = testSlicesFor(live, filament);
     let grams: Map<string, number>;
     try {
-      grams = await runTestSlices(batchId, testSlicesFor(live), set, deps.slice ?? runSlice);
+      if (!owned.includes(filament) && tests.some((t) => t.settings.material === filament)) {
+        await writeReferenceFilament(set, deps.index(), filament);
+      }
+      grams = await runTestSlices(batchId, tests, set, deps.slice ?? runSlice);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

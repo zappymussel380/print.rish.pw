@@ -1,4 +1,4 @@
-import { chmod, chown, mkdir, rm, writeFile } from "node:fs/promises";
+import { access, chmod, chown, mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { createLogger } from "@print/shared/logger";
 import { Queue, Worker, closeDatabase, databasePath, findModel, findSlice, get, json, kv, run, sql, repeatEvery, sweepJobs, type ActiveJob } from "@print/db";
@@ -9,7 +9,9 @@ import {
   SLICE_QUEUE,
   SLICE_PIPELINE_VERSION,
   UUID_RE,
+  printerReady,
   sliceArtifactKey,
+  slicerProfileJobId,
   sliceSettingsSchema,
   type IngestJobData,
   type IngestJobResult,
@@ -20,11 +22,12 @@ import {
   RETENTION_BOUNDS,
   type PurgeJobData,
 } from "@print/shared";
-import { config } from "./config.js";
+import { config, filamentProfile } from "./config.js";
 import { INGEST_WORKER_OPTIONS, processIngestJob, terminalCleanup } from "./ingest.js";
 import { renderThumbnailIsolated } from "./parse-runner.js";
 import { runSlice } from "./orca.js";
 import { activeProfileSet } from "./profile-set.js";
+import { folderPeers, syncProfilesFolder } from "./profile-folder.js";
 import { markBatchFailed, orcaIndex, processProfileBatch } from "./profile-test.js";
 import { slicerPool } from "./slicer-pool.js";
 import { loadRetentionPolicy, runRetention } from "./retention.js";
@@ -103,6 +106,18 @@ async function processJob(job: ActiveJob<SliceJobData>): Promise<void> {
   }
   // The owner's live presets in advanced mode, the installer's set otherwise.
   const profileSet = await activeProfileSet();
+  // No printer set up yet (or only the generic stand-in of own-presets mode):
+  // the web takes no quotes then, so a job here is stale or forged.
+  if (!printerReady(profileSet.spec)) {
+    throw new Error("No printer is set up yet: refusing to slice for a customer");
+  }
+  // No built-in filament presets: a material without the owner's live preset
+  // isn't on sale, so a job for one is stale or forged.
+  try {
+    await access(join(profileSet.dir, filamentProfile(settings.material)));
+  } catch {
+    throw new Error(`No filament preset for ${settings.material}: refusing to slice for a customer`);
+  }
   if (
     // The key names the printer — and in advanced mode the revision of the
     // owner's presets: a job keyed for other profiles than these must not be
@@ -381,10 +396,32 @@ const profileWorker = new Worker<SlicerProfileJobData>(
   SLICER_PROFILE_QUEUE,
   async (job) => {
     if (!UUID_RE.test(job.data.batchId)) throw new Error("Profile job has an invalid batch id");
-    await processProfileBatch(job.data.batchId, { index: orcaIndex, advanced: config.advancedProfiles });
+    await processProfileBatch(job.data.batchId, {
+      index: orcaIndex,
+      advanced: config.advancedProfiles,
+      folderPeers: () => folderPeers(config.profilesFolder),
+    });
   },
   { concurrency: 1 },
 );
+
+// The profiles folder (OrcaSlicer exports the owner keeps on the server): new
+// and changed presets are queued for the same test slice as an upload, and
+// slots whose file was taken out go back to the installed preset. A bad folder
+// never stops the worker; what's wrong shows in admin → Slicer profiles.
+const profileQueue = new Queue<SlicerProfileJobData>(SLICER_PROFILE_QUEUE);
+try {
+  await syncProfilesFolder({
+    root: config.profilesFolder,
+    flatten: (kind, raw, peers) => orcaIndex().flattenPreset(kind, raw, peers),
+    enqueue: async (batchId) => {
+      profileQueue.add("test", { batchId }, { jobId: slicerProfileJobId(batchId) });
+    },
+    log,
+  });
+} catch (error) {
+  log.error({ err: String(error) }, "could not sync the profiles folder");
+}
 profileWorker.on("failed", (job, err) => {
   log.error({ jobId: job.id, err: err.message }, "profile test errored");
   if (UUID_RE.test(job.data.batchId)) {

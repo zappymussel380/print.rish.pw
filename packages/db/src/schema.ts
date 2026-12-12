@@ -190,6 +190,10 @@ export interface SlicerProfileUploadTable {
   testGrams: number | null;
   createdAt: CreatedAt;
   checkedAt: NullableTimestamp;
+  /** "folder": synced from the read-only profiles folder; "upload" otherwise. */
+  source: "upload" | "folder";
+  /** A folder preset's path, SHA-256 and preset name. */
+  sourceKey: string | null;
 }
 
 export type JobState = "waiting" | "active" | "completed" | "failed";

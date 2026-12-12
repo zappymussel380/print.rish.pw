@@ -1,0 +1,5 @@
+[test]
+# The printer's profile set, as the image generates it into /data/printer: a
+# stock OrcaSlicer Prusa MK4 set (profile-gen.ts), nothing hand-tuned. The
+# image ships no printer, so the tests bring their own.
+preload = ["./test-env.ts"]
