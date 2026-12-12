@@ -34,8 +34,34 @@ keep running. Copy `uploads/` and `pdfs/` alongside it for a full set; a
 snapshot taken before the files were copied may name a few files that are
 missing, never the other way round, so take the snapshot first.
 
-Admin → Settings → *Backup* downloads the shop's settings and uploaded presets
-(no customer data) as one file, to restore on a fresh shop.
+### From the admin dashboard
+
+Admin → Settings → *Backup & restore* does the same from the browser, as one
+bundle or part by part:
+
+| Part | Holds | Downloads as |
+| --- | --- | --- |
+| Settings | each section can be picked: rates, catalog, material helper, shop profile, FAQ, GST, file clean-up, shipping, email | `.json` |
+| Slicer presets | the OrcaSlicer presets uploaded in admin | `.json` |
+| Server settings | web address, reverse proxy, printer | `.json` |
+| Database | a `VACUUM INTO` snapshot: quotations, customers, the slice cache, and every setting and preset | `.sqlite` |
+| Customer files | models, thumbnails, quotation PDFs, showcase photos | `.tar` |
+
+Several parts download as one `.tar` bundle with `manifest.json` first.
+Downloads and restores stream (up to 10 GB a restore), so neither the browser
+nor the server holds a backup in memory. Passwords and API keys are never in
+any part. The database and the customer files hold customers' details: backing
+them up or restoring them asks for the admin password again (good for 15
+minutes).
+
+Restoring shows what the chosen file holds and lets you pick what to put back.
+Settings and server settings apply at once (server settings restart the shop);
+files are added, overwriting ones with the same name and deleting none, and
+only names the shop itself makes are written. A database is handed to the
+container's root `restore` service, which does what `print-farm restore` does
+(below) and reports back; the page waits for the restart. A database restore
+replaces the settings, presets and admin password with the ones in it, so a
+bundle restores either the database or the settings and presets, not both.
 
 ## Restore
 
@@ -43,10 +69,11 @@ Admin → Settings → *Backup* downloads the shop's settings and uploaded prese
 docker compose exec -T print-farm print-farm restore < print-….sqlite
 ```
 
-`restore` checks the snapshot's integrity first and changes nothing if it
-fails. It then pauses the web and worker, keeps the database it replaces in
+`restore` (and a database restore from the dashboard) checks the snapshot's
+integrity first and changes nothing if it fails. It then pauses the web and worker, keeps the database it replaces in
 `data/backups/before-restore-<time>.sqlite`, puts the snapshot in place, runs
-the migrations (an older snapshot is brought up to date) and starts them again.
+the migrations (an older snapshot is brought up to date) and starts every
+service again. The ten newest `before-restore-*` snapshots are kept.
 
 Every new image version snapshots the database to
 `data/backups/before-update-<time>.sqlite` before it migrates (the five newest

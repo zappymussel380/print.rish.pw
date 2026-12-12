@@ -127,8 +127,10 @@ writes a consistent snapshot (`VACUUM INTO`) while the shop keeps running.
 `print-farm restore < print-….sqlite` runs `PRAGMA integrity_check` on the file
 before replacing anything, pauses web and worker meanwhile, keeps the database
 it replaces in `data/backups/`, and migrates the snapshot. See
-[MAINTENANCE.md](MAINTENANCE.md). The admin dashboard's settings backup is
-separate (JSON, settings and presets only).
+[MAINTENANCE.md](MAINTENANCE.md). Admin → Settings → *Backup & restore* does
+the same from the browser (the database restore goes through the container's
+root `restore` service), and also backs up settings, presets, server settings
+and customer files, as one `.tar` bundle or part by part.
 
 ## Moving from PostgreSQL
 

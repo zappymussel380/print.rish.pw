@@ -49,8 +49,8 @@ const password = await readPassword().catch((err) => {
   process.exit(1);
 });
 const bytes = Buffer.byteLength(password, "utf8");
-if (password.length < 12) {
-  console.error("Refusing to hash a password shorter than 12 characters.");
+if (password.length < 10) {
+  console.error("Refusing to hash a password shorter than 10 characters.");
   process.exit(1);
 }
 if (bytes > 72) {

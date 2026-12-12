@@ -47,8 +47,14 @@ describe("POST /api/admin/claim", () => {
   it("refuses a wrong code, and a short password", async () => {
     expect(await code(await claim({ code: "AB12-CD35", password: "a long admin password" }))).toBe("INVALID_SETUP_CODE");
     expect(await code(await claim({ code: "AB12-CD34", password: "short" }))).toBe("WEAK_PASSWORD");
+    expect(await code(await claim({ code: "AB12-CD34", password: "nine char" }))).toBe("WEAK_PASSWORD");
     expect(await adminPasswordHash()).toBeNull();
     expect(mocks.createAdminSession).not.toHaveBeenCalled();
+  });
+
+  it("accepts a password of 10 characters", async () => {
+    expect((await claim({ code: "AB12-CD34", password: "ten chars!" })).status).toBe(200);
+    expect(await adminPasswordHash()).toMatch(/^\$2[aby]\$12\$/);
   });
 
   it("is closed once a password exists, even with the code", async () => {

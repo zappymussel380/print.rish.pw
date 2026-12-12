@@ -20,9 +20,7 @@ if [ -n "$previous" ] && [ "$previous" != "$version" ] && [ -s "$DB_FILE" ]; the
   log "New image ($previous → $version): backing up the database to $file"
   rm -f "$snap"
   if sqlite_js "db.query('VACUUM INTO ?').run(process.env.SNAP); db.close();" "SNAP=$snap"; then
-    mv "$snap" "$file"
-    chown root:root "$file"
-    chmod 0600 "$file"
+    root_keep "$snap" "$file" || die "The backup before the update wasn't a plain file, so nothing was migrated."
     find "$BACKUP_DIR" -maxdepth 1 -name 'before-update-*.sqlite' | sort -r | tail -n +6 | xargs -r rm -f
   else
     rm -f "$snap"

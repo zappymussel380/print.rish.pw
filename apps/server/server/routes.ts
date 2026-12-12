@@ -4,6 +4,11 @@ import type { RouteModule } from "./router";
 
 export const routes: Array<[pattern: string, load: () => Promise<RouteModule>]> = [
   ["/api/admin/backup", () => import("../app/api/admin/backup/route")],
+  ["/api/admin/backup/download", () => import("../app/api/admin/backup/download/route")],
+  ["/api/admin/backup/restore", () => import("../app/api/admin/backup/restore/route")],
+  ["/api/admin/backup/status", () => import("../app/api/admin/backup/status/route")],
+  ["/api/admin/backup/summary", () => import("../app/api/admin/backup/summary/route")],
+  ["/api/admin/backup/unlock", () => import("../app/api/admin/backup/unlock/route")],
   ["/api/admin/catalog", () => import("../app/api/admin/catalog/route")],
   ["/api/admin/claim", () => import("../app/api/admin/claim/route")],
   ["/api/admin/custom-materials", () => import("../app/api/admin/custom-materials/route")],

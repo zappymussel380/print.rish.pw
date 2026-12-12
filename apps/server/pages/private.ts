@@ -158,7 +158,7 @@ export async function adminLoginPage(_request: Request, pathname: string): Promi
   <h1 class="section-title">Create the admin password</h1>
   <p class="text-sm muted mt-2">Welcome! To prove this is your shop, enter the setup code from the container's log:</p>
   <pre class="text-xs muted mt-2"><code>docker logs print-farm 2&gt;&amp;1 | grep "setup code"</code></pre>
-  <form class="mt-6" data-claim-form>
+  <form class="mt-6" data-claim-form novalidate>
     <label class="field">
       <span class="field-label">Setup code</span>
       <input type="text" name="code" autofocus autocomplete="off" spellcheck="false" class="input-base claim-code" placeholder="XXXX-XXXX" required>

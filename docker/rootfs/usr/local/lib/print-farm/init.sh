@@ -28,6 +28,7 @@ fi
 # and validated by root. Backups taken before an update: root only.
 install -d -m 0700 -o "$STORAGE_UID" -g "$STORAGE_GID" "$CONFIG_DIR"
 install -d -m 0700 -o root -g root "$BACKUP_DIR"
+install -d -m 0711 -o root -g root "$STAGE_DIR"
 
 # Durable files belong to the storage uid; the untrusted slicer never receives
 # direct vault access (it works on private staged copies). A volume restored or
@@ -60,7 +61,7 @@ gen_secret() {
 rm -f "$RUN_DIR/admin-password-hash"
 if [ -z "$(cenv ADMIN_PASSWORD_HASH)" ] && [ -n "$(cenv ADMIN_PASSWORD)" ]; then
   hash=$(cenv ADMIN_PASSWORD | bun /app/apps/server/scripts/hash-password.mjs | tail -n1)
-  [[ "$hash" =~ ^\$2[aby]\$1[2-9]\$ ]] || die "Hashing ADMIN_PASSWORD failed (it must be 12–72 characters)."
+  [[ "$hash" =~ ^\$2[aby]\$1[2-9]\$ ]] || die "Hashing ADMIN_PASSWORD failed (it must be 10–72 characters)."
   printf '%s' "$hash" > "$RUN_DIR/admin-password-hash"
   chmod 0600 "$RUN_DIR/admin-password-hash"
   log "Admin password set from ADMIN_PASSWORD"

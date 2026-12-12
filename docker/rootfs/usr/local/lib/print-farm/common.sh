@@ -18,6 +18,9 @@ PROFILES_DIR=/profiles
 CONFIG_DIR=$DATA_DIR/config
 SETTINGS_FILE=$CONFIG_DIR/settings.json
 BACKUP_DIR=$DATA_DIR/backups
+# Root-owned (0711) staging for a database being restored: the storage user
+# can read a file put there for it, but can't create, swap or link anything.
+STAGE_DIR=$DATA_DIR/.restore-stage
 PRINTERS_LIST=/etc/print-farm/printers.tsv
 LIB_DIR=/usr/local/lib/print-farm
 # s6-overlay snapshots the container's environment here, one file per variable.
@@ -159,6 +162,14 @@ advanced_profiles() {
 }
 
 svc_restart() { s6-svc -r "/run/service/$1"; }
+
+# root_keep SRC DEST — move a file the storage user wrote into a root-only
+# place as root's own, refusing anything but a plain file (never a link it
+# could have planted to point chown/chmod elsewhere).
+root_keep() {
+  [ -f "$1" ] && [ ! -L "$1" ] || { rm -f "$1"; return 1; }
+  mv -T "$1" "$2" && [ ! -L "$2" ] && chown -h root:root "$2" && chmod 0600 "$2"
+}
 
 # exec_with_env ARRAY CMD... — exec CMD with exactly the NAME=value pairs in
 # ARRAY as its environment. The values are exported, never put on a command

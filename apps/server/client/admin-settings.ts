@@ -3,7 +3,8 @@ import type { MailAdminView, RetentionSettings, ShippingAdminView, TaxSettings }
 import type { ServerSettingsView } from "../lib/server-settings";
 import { mountAll, pageData } from "./admin/kit";
 import { mountServer } from "./admin/server";
-import { mountBackup, mountMail, mountRetention, mountShipping, mountTax } from "./admin/settings";
+import { mountBackup } from "./admin/backup";
+import { mountMail, mountRetention, mountShipping, mountTax } from "./admin/settings";
 
 interface Data {
   server: ServerSettingsView;

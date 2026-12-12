@@ -12,7 +12,7 @@ import { env } from "./env";
 
 const KEY = "adminPassword";
 const BCRYPT = /^\$2[aby]\$(\d{2})\$[./A-Za-z0-9]{53}$/;
-export const MIN_ADMIN_PASSWORD = 12;
+export const MIN_ADMIN_PASSWORD = 10;
 
 export async function adminPasswordHash(): Promise<string | null> {
   const fromEnv = env.adminPasswordHash;

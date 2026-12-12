@@ -63,7 +63,15 @@ export const BACKUP_SECTIONS = {
   mail: { key: MAIL_KEY, label: "Email" },
 } as const;
 export type BackupSection = keyof typeof BACKUP_SECTIONS;
-const SECTION_NAMES = Object.keys(BACKUP_SECTIONS) as BackupSection[];
+export const SECTION_NAMES = Object.keys(BACKUP_SECTIONS) as BackupSection[];
+export const isBackupSection = (name: string): name is BackupSection => name in BACKUP_SECTIONS;
+
+/** What to take from (or put back of) a settings backup: some sections, the
+ *  presets, or both. Omitted = all of it. */
+export interface BackupSelection {
+  sections?: readonly BackupSection[];
+  presets?: boolean;
+}
 
 export interface BackupPreset {
   slot: ProfileSlot;
@@ -111,10 +119,11 @@ function exportSection(name: BackupSection, value: unknown): unknown {
   }
 }
 
-export async function buildBackup(now = new Date()): Promise<SettingsBackup> {
-  const keys = SECTION_NAMES.map((name) => BACKUP_SECTIONS[name].key);
+export async function buildBackup(now = new Date(), pick: BackupSelection = {}): Promise<SettingsBackup> {
+  const names = pick.sections ? SECTION_NAMES.filter((n) => pick.sections!.includes(n)) : SECTION_NAMES;
+  const keys = names.map((name) => BACKUP_SECTIONS[name].key);
   const [rows, presets] = await Promise.all([
-    getSettings(keys),
+    keys.length > 0 ? getSettings(keys) : Promise.resolve([]),
     // The profiles folder's presets live in the folder on the server; they
     // come back from there, not from this file.
     all<Pick<SlicerProfileUpload, "slot" | "presetName" | "originalName" | "raw">>(
@@ -122,8 +131,9 @@ export async function buildBackup(now = new Date()): Promise<SettingsBackup> {
           WHERE "status" = 'ACTIVE' AND "slot" IS NOT NULL AND "source" = 'upload' ORDER BY "slot" ASC`,
     ),
   ]);
+  if (pick.presets === false) presets.length = 0;
   const sections: SettingsBackup["sections"] = {};
-  for (const name of SECTION_NAMES) {
+  for (const name of names) {
     const row = rows.find((r) => r.key === BACKUP_SECTIONS[name].key);
     if (!row) continue;
     const value = exportSection(name, row.value);
@@ -239,12 +249,16 @@ async function mergeMail(incoming: MailSettings, report: RestoreReport): Promise
  * restore would leave a shop that matches neither install. Presets go through
  * the same test slice as an upload before they're live.
  */
-export async function restoreBackup(raw: unknown): Promise<RestoreReport> {
+export async function restoreBackup(raw: unknown, pick: BackupSelection = {}): Promise<RestoreReport> {
   const envelope = backupEnvelopeSchema.safeParse(raw);
   if (!envelope.success || envelope.data.format !== BACKUP_FORMAT) {
     throw new BackupRejected("That isn't a settings backup from this shop's admin (Settings → Backup).");
   }
-  const { version, sections, presets } = envelope.data;
+  const { version } = envelope.data;
+  const sections = pick.sections
+    ? Object.fromEntries(Object.entries(envelope.data.sections).filter(([name]) => (pick.sections as readonly string[]).includes(name)))
+    : envelope.data.sections;
+  const presets = pick.presets === false ? [] : envelope.data.presets;
   if (version > BACKUP_VERSION) {
     throw new BackupRejected("That backup was made by a newer version of the shop. Update this install first, then restore it.");
   }

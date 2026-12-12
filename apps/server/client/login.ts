@@ -41,16 +41,27 @@ if (claim) {
   const submit = claim.querySelector<HTMLButtonElement>("[data-submit]")!;
   const formError = claim.querySelector<HTMLElement>("[data-form-error]");
 
-  const sync = () => (submit.disabled = !code.value.trim() || password.value.length < 12 || !confirm.value);
-  for (const input of [code, password, confirm]) input.addEventListener("input", sync);
-  sync();
+  // Always pressable: a greyed-out button that never says why is a dead end.
+  // Pressing it says exactly what's missing instead.
+  const MIN = Number(password.minLength) > 0 ? Number(password.minLength) : 10;
+  submit.disabled = false;
+  const problem = (): [HTMLInputElement, string] | null => {
+    if (!code.value.trim()) return [code, "Enter the setup code from the container's log."];
+    if (password.value.length < MIN) return [password, `Use at least ${MIN} characters for the password.`];
+    if (new TextEncoder().encode(password.value).length > 72) return [password, "That password is too long (72 characters at most)."];
+    if (password.value !== confirm.value) return [confirm, "The two passwords don't match."];
+    return null;
+  };
 
   claim.addEventListener("submit", async (event) => {
     event.preventDefault();
     showText(formError, "");
-    if (password.value !== confirm.value) {
-      showText(formError, "The two passwords don't match.");
-      confirm.setAttribute("aria-invalid", "true");
+    for (const input of [code, password, confirm]) input.removeAttribute("aria-invalid");
+    const wrong = problem();
+    if (wrong) {
+      showText(formError, wrong[1]);
+      wrong[0].setAttribute("aria-invalid", "true");
+      wrong[0].focus();
       return;
     }
     confirm.removeAttribute("aria-invalid");

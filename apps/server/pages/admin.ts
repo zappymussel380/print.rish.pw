@@ -372,14 +372,14 @@ async function settings(): Promise<AdminView> {
   ]);
   const body = html`${header(
     "Settings",
-    "The shop's web address, reverse proxy and printer, courier estimates on the quote page, where contact-form messages go, GST on quotations, how long uploads and old quotations are kept, and a backup of all your settings.",
+    "The shop's web address, reverse proxy and printer, courier estimates on the quote page, where contact-form messages go, GST on quotations, how long uploads and old quotations are kept, and backups of the whole shop.",
   )}
 ${editor("server", "Server · web address, reverse proxy & printer", server.editable ? "edit" : "environment")}
 ${editor("shipping", "Shipping · courier estimates", shipping.live ? "on" : "off")}
 ${editor("mail", "Email · contact form", mail.live ? "on" : "off")}
 ${editor("tax", "GST · added to quotations", tax.enabled ? formatTaxRate(tax.rateBp) : "off")}
 ${editor("retention", "File clean-up · uploads & old quotations", "edit")}
-${editor("backup", "Backup & restore · your settings", "file")}
+${editor("backup", "Backup & restore · settings, database, files", "file")}
 ${adminData({ server, shipping, mail, tax, retention: { settings: retention.settings, saved: retention.saved } })}`;
   return { title: "Settings", script: "admin-settings", body };
 }

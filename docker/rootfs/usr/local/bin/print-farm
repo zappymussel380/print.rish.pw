@@ -70,36 +70,16 @@ cmd_backup() {
 
 cmd_restore() {
   [ ! -t 0 ] || die "Feed the snapshot on stdin: docker exec -i <container> print-farm restore < print.sqlite"
-  incoming="$DB_DIR/.restore-$$.sqlite"
+  incoming="$STAGE_DIR/incoming-$$.sqlite"
+  install -d -m 0711 -o root -g root "$STAGE_DIR"
+  rm -f "$incoming"
   trap 'rm -f "${incoming:-}"' EXIT
   cat > "$incoming"
-  [ -s "$incoming" ] || die "The snapshot is empty; nothing was changed."
-  chown "$STORAGE_UID:$STORAGE_GID" "$incoming"
-  chmod 0600 "$incoming"
-  sqlite_js "
-    db.close();
-    const d = new Database(process.env.IN, { readonly: true });
-    const row = d.query('PRAGMA integrity_check').get();
-    if (Object.values(row ?? {})[0] !== 'ok') { console.error('The snapshot failed its integrity check'); process.exit(65); }
-    d.close();" "IN=$incoming" || die "That file is not a usable print-farm database; nothing was changed."
-  log "Pausing web and worker…"
-  s6-rc -d change web worker
-  local status=0
-  # Keep the database being replaced, just in case.
-  if [ -s "$DB_FILE" ]; then
-    local keep
-    keep="$BACKUP_DIR/before-restore-$(date -u +%Y%m%dT%H%M%SZ).sqlite"
-    sqlite_js "db.query('VACUUM INTO ?').run(process.env.SNAP); db.close();" "SNAP=$DB_DIR/.keep-$$.sqlite" \
-      && mv "$DB_DIR/.keep-$$.sqlite" "$keep" && chown root:root "$keep" && chmod 0600 "$keep" \
-      && log "The replaced database is kept in $keep"
-  fi
-  rm -f "$DB_FILE-wal" "$DB_FILE-shm"
-  mv "$incoming" "$DB_FILE"
-  log "Restored; applying migrations…"
-  "$LIB_DIR/migrate.sh" || status=$?
-  log "Starting web and worker…"
-  s6-rc -u change web worker
-  return "$status"
+  "$LIB_DIR/restore-db.sh" "$incoming" || {
+    rc=$?
+    [ "$rc" = 65 ] && die "That file is not a usable print-farm database; nothing was changed."
+    return "$rc"
+  }
 }
 
 cmd_version() {

@@ -39,13 +39,13 @@ docker run -d --name "proxy-$$" --network "$NET" \
   -v "$conf/default.conf:/etc/nginx/conf.d/default.conf:ro" \
   "$NGINX_IMAGE" >/dev/null
 
-# The upstream is 127.0.0.1:3000 inside the image, so the stub shares the
+# The upstream is 127.0.0.1:3001 inside the image, so the stub shares the
 # proxy's network namespace. Any response that is not nginx's own 413 proves the
 # body reached the upstream. The stub must not impose a limit of its own: nginx
 # defaults to 1 MiB, which would masquerade as the proxy rejecting a
 # large-but-allowed body.
 docker run -d --name "stub-$$" --network "container:proxy-$$" "$NGINX_IMAGE" \
-  sh -c 'printf "pid /tmp/stub.pid; events{} http{server{listen 3000;client_max_body_size 0;location /{return 204;}}}" > /tmp/stub.conf; exec nginx -c /tmp/stub.conf -g "daemon off;"' >/dev/null
+  sh -c 'printf "pid /tmp/stub.pid; events{} http{server{listen 3001;client_max_body_size 0;location /{return 204;}}}" > /tmp/stub.conf; exec nginx -c /tmp/stub.conf -g "daemon off;"' >/dev/null
 
 # Wait for the listener, not for the config.
 #
@@ -60,7 +60,7 @@ probe() { # container url
 
 ready=""
 for _ in $(seq 1 60); do
-  if probe "stub-$$" http://127.0.0.1:3000/ && probe "proxy-$$" http://127.0.0.1:7654/; then
+  if probe "stub-$$" http://127.0.0.1:3001/ && probe "proxy-$$" http://127.0.0.1:7654/; then
     ready=yes
     break
   fi
@@ -130,6 +130,11 @@ check /api/admin/backup 200 pass
 check /api/admin/backup 4096 pass
 check /api/admin/backup 20480 reject
 check /api/admin/backup-x 200 reject
+# Full backup restores stream up to 10 GiB through one exact route only.
+check /api/admin/backup/restore 200 pass
+check /api/admin/backup/restore 65536 pass
+check /api/admin/backup/unlock 200 reject
+check /api/admin/backup/download 200 reject
 
 if [ "$failures" -ne 0 ]; then
   echo "$failures body-limit expectation(s) failed" >&2

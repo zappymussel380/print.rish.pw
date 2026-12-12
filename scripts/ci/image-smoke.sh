@@ -14,6 +14,8 @@
 #   * one real model is sliced by OrcaSlicer through the public API — under the
 #     real slicer uid, in the real per-job sandbox, from the shipped bundle;
 #   * Orca staged inside its job sandbox, not the shared /tmp path;
+#   * a full admin backup (bundle) downloads, and after a wipe restores the
+#     database and files through the root restore service;
 #   * a backup restores into the running container, and the shop survives a
 #     restart with its data, settings and generated secrets.
 #
@@ -118,6 +120,11 @@ done
 grep -q '"machine": "Prusa MK4 0.4 nozzle"' "$work/data/printer/printer.json" 2>/dev/null \
   || dc exec -T print-farm grep -q '"machine": "Prusa MK4 0.4 nozzle"' /data/printer/printer.json \
   || { echo "the printer's profiles were not generated" >&2; exit 1; }
+# The web can be back before the watcher logs that it finished.
+for _ in $(seq 1 20); do
+  dc logs --no-color | grep -q "Server settings applied" && break
+  sleep 1
+done
 dc logs --no-color | grep -q "Server settings applied" || { echo "settings were not applied" >&2; exit 1; }
 echo "ok: restarted with the Prusa MK4's profiles"
 
@@ -175,6 +182,60 @@ if dc exec -T print-farm sh -c 'ls -d /tmp/orcaslicer_model' 2>/dev/null; then
   exit 1
 fi
 echo "ok"
+
+echo "== admin backup: full bundle, wipe, restore (Settings → Backup)"
+# A marker in the database (an FAQ entry) and a customer file (a quotation PDF).
+code=$(admin -o /dev/null -w '%{http_code}' -X PUT "$origin/api/admin/faq" -H "Content-Type: application/json" \
+  --data '{"custom":[{"id":"custom-smoke","q":"Backup marker?","a":"Restored."}],"hidden":[]}')
+[ "$code" = 200 ] || { echo "saving the FAQ marker: $code" >&2; exit 1; }
+dc exec -T -u 1001 print-farm sh -c 'printf "%%PDF-smoke" > /data/pdfs/SMK-2026-0001.pdf'
+code=$(admin -o /dev/null -w '%{http_code}' "$origin/api/admin/backup/download?parts=all")
+echo "$code  GET /api/admin/backup/download (before the password again)"
+[ "$code" = 403 ] || { echo "the full backup didn't ask for the password again" >&2; exit 1; }
+code=$(admin -o /dev/null -w '%{http_code}' -X POST "$origin/api/admin/backup/unlock" -H "Content-Type: application/json" --data "{\"password\":\"$password\"}")
+echo "$code  POST /api/admin/backup/unlock"
+[ "$code" = 200 ] || { echo "unlock failed" >&2; exit 1; }
+admin -f -o "$work/bundle.tar" "$origin/api/admin/backup/download?parts=all" || { echo "the full backup download failed" >&2; exit 1; }
+tar -tf "$work/bundle.tar" > "$work/bundle.list"
+for entry in manifest.json settings.json server-settings.json database.sqlite files/pdfs/SMK-2026-0001.pdf; do
+  grep -qx "$entry" "$work/bundle.list" || { echo "the bundle has no $entry" >&2; cat "$work/bundle.list" >&2; exit 1; }
+done
+[ "$(head -n1 "$work/bundle.list")" = manifest.json ] || { echo "the manifest isn't first" >&2; exit 1; }
+tar -xOf "$work/bundle.tar" settings.json | grep -q '"passwordSealed": "[^"]' && { echo "a secret is in the bundle" >&2; exit 1; }
+echo "ok: $(wc -l < "$work/bundle.list") entries, $(du -h "$work/bundle.tar" | cut -f1)"
+# Single parts download in their own formats.
+admin -f -o "$work/part.sqlite" "$origin/api/admin/backup/download?parts=database"
+[ "$(head -c 15 "$work/part.sqlite")" = "SQLite format 3" ] || { echo "the database part isn't SQLite" >&2; exit 1; }
+admin -f "$origin/api/admin/backup/download?parts=settings&sections=faq" | grep -q '"format": "print-shop-settings"' \
+  || { echo "the settings part isn't a settings backup" >&2; exit 1; }
+
+# Wipe: the marker and the file go.
+admin -f -o /dev/null -X PUT "$origin/api/admin/faq" -H "Content-Type: application/json" --data '{"custom":[],"hidden":[]}'
+dc exec -T print-farm rm -f /data/pdfs/SMK-2026-0001.pdf
+before=$(boot)
+result=$(admin -f -X PUT "$origin/api/admin/backup/restore?kind=archive&parts=database,files" \
+  -H "Content-Type: application/octet-stream" --data-binary "@$work/bundle.tar") || { echo "the restore upload failed" >&2; exit 1; }
+echo "restore: $result"
+grep -q '"databaseQueued":true' <<<"$result" || { echo "the database restore wasn't queued" >&2; exit 1; }
+for _ in $(seq 1 90); do
+  sleep 2
+  now=$(boot 2>/dev/null || true)
+  [ -n "$now" ] && [ "$now" != "$before" ] && break
+done
+[ -n "$now" ] && [ "$now" != "$before" ] || { echo "the shop did not restart after the database restore" >&2; exit 1; }
+status=$(admin -f "$origin/api/admin/backup/status")
+echo "status: $status"
+grep -q '"state":"done"' <<<"$status" || { echo "the database restore did not finish" >&2; exit 1; }
+admin -f "$origin/api/admin/faq" | grep -q "Backup marker?" || { echo "the FAQ marker didn't come back" >&2; exit 1; }
+dc exec -T print-farm test -s /data/pdfs/SMK-2026-0001.pdf || { echo "the PDF didn't come back" >&2; exit 1; }
+dc exec -T print-farm sh -c 'ls /data/backups/before-restore-*.sqlite' >/dev/null || { echo "the replaced database wasn't kept" >&2; exit 1; }
+# The settings watcher came back with the rest (s6-rc -u change user).
+dc exec -T print-farm s6-svstat /run/service/settings | grep -q '^up' || { echo "the settings service stayed down" >&2; exit 1; }
+# A file that isn't a database changes nothing.
+code=$(admin -o /dev/null -w '%{http_code}' -X PUT "$origin/api/admin/backup/restore?kind=database" --data-binary 'not a database')
+echo "$code  PUT /api/admin/backup/restore (not a database)"
+[ "$code" = 422 ] || { echo "a non-database was accepted" >&2; exit 1; }
+echo "ok: database and files restored, old database kept"
 
 echo "== backup and restore"
 dc exec -T print-farm print-farm backup > "$work/backup.sqlite"
