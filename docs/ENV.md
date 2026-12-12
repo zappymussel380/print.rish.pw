@@ -4,21 +4,22 @@ None of these is needed: the shop is set up in the browser, and the server
 settings (web address, reverse proxy, printer) are kept in
 `/data/config/settings.json`. A variable set here (in a `.env` beside the
 compose file, `chmod 0600`) overrides the browser setting of the same meaning,
-which is then shown locked.
+which is then shown locked. docker-compose.yml passes every variable in `.env`
+to the shop (`env_file`), so keep only these settings there.
+
+The image, published port, data and profiles folders and memory limits are
+not variables: they're written in docker-compose.yml itself (`image:`,
+`ports:`, `volumes:`, `mem_limit`/`memswap_limit`, and the `/tmp` tmpfs
+`size=`). Change them there.
 
 ## Core
 
 | Variable | Required | Default | Notes |
 | --- | --- | --- | --- |
 | `APP_ORIGIN` | no | the web address in Settings → Server, else `http://localhost:7654` | Exact public origin used for CSRF, cookies, CSP/HSTS, and generated links. HTTPS unless it is localhost or a private-network address; no path/query. With an https origin, a direct LAN visit served through `DIRECT_ACCESS=1` gets non-Secure cookies and no HSTS/upgrade-insecure-requests; every other request is treated as HTTPS. |
-| `PRINT_IMAGE` | compose | `ghcr.io/mokshmridul/print-farm:latest` | Image to run. Every commit on main is published as `:sha-<7 hex>` too. |
-| `PRINT_PORT` | compose | `7654` | What the container's :7654 is published on, e.g. `127.0.0.1:7654` for loopback only (do that on a server reachable from the internet). |
 | `TRUSTED_PROXY_CIDR` | no | Settings → Server | The one transport source allowed to assert the client IP/scheme: one IPv4 host (no prefix or `/32`) or unbracketed IPv6 host (no prefix or `/128`), or `host` for a proxy on the same computer (the container's gateway); startup rejects subnets, lists, hostnames, and invalid/config syntax. Empty: nothing is trusted and every peer is served as itself. |
 | `REAL_IP_HEADER` | no | `X-Real-IP` | Where that forwarder puts the client address: `X-Real-IP` or `CF-Connecting-IP`. |
 | `DIRECT_ACCESS` | no | `0` | `1`: with `TRUSTED_PROXY_CIDR` set, other peers are served too, each identified by its own address and scheme, instead of getting 403. For LAN access at `http://<PROXY_BIND>:<PROXY_PORT>` beside a tunnel; those visits get non-Secure cookies under their own names. |
-| `PRINT_DATA_DIR` | compose | `./data` | Host folder mounted at `/data`: everything durable. |
-| `PRINT_PROFILES_DIR` | compose | `./profiles` | Host folder mounted read-only at `/profiles`: the owner's OrcaSlicer exports in `printer/`, `process/`, `filament/` (SELF-HOSTING.md, "The profiles folder"), synced into the live presets when the container starts. Any preset there turns advanced profiles on. |
-| `PRINT_MEMORY` / `PRINT_TMP_SIZE` | compose | `12g` / `3g` | Memory ceiling for the whole container, and the in-memory `/tmp` the slicer stages models in. |
 
 Despite its historical name, `TRUSTED_PROXY_CIDR` is deliberately a single-host
 allowlist, not a network. It must match the outer proxy's transport address as

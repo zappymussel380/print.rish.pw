@@ -31,14 +31,11 @@ origin="http://localhost:$port"
 work=$(mktemp -d)
 
 export COMPOSE_PROJECT_NAME=print-smoke
-export PRINT_IMAGE=$image
-export PRINT_PORT="127.0.0.1:$port" PRINT_DATA_DIR="$work/data" PRINT_PROFILES_DIR="$work/profiles"
-# Whatever the calling environment holds must not leak into the stack: the
-# shop is set up from the browser alone.
-export APP_ORIGIN="" ADMIN_PASSWORD="" ADMIN_PASSWORD_HASH="" SESSION_SECRET="" TRUSTED_PROXY_CIDR="" PRINTER_MACHINE=""
-export PRINT_MEMORY=${PRINT_MEMORY:-8g}
+# scripts/ci/smoke-compose.yml lays these over docker-compose.yml: nothing of
+# the real ./data, ./profiles or .env is used.
+export SMOKE_IMAGE=$image SMOKE_PORT=$port SMOKE_DATA="$work/data" SMOKE_PROFILES="$work/profiles"
 
-dc() { docker compose -f "$repo/docker-compose.yml" "$@"; }
+dc() { docker compose -f "$repo/docker-compose.yml" -f "$repo/scripts/ci/smoke-compose.yml" "$@"; }
 cleanup() {
   status=$?
   if [ "$status" -ne 0 ]; then

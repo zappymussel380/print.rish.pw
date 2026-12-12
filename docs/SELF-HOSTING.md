@@ -216,8 +216,8 @@ it doesn't quote, a preset built on one that isn't there) is listed with the
 reason under Filament → Slicer profiles → Recent uploads, and the container
 log says so too. Presets in the folder turn advanced mode on by themselves.
 
-`PRINT_PROFILES_DIR` (in a `.env` beside the compose file) moves the folder
-elsewhere; the container only ever reads it.
+To keep the folder elsewhere, change `./profiles` in the `volumes:` of
+docker-compose.yml; the container only ever reads it.
 
 Presets that build on one of OrcaSlicer's own ("inherits") are resolved
 against the presets this OrcaSlicer ships. Presets that build on another of

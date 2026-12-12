@@ -40,8 +40,8 @@ with the one-time setup code from the container log.
 Set:
 
 - `APP_ORIGIN=https://print.example.com`
-- `PRINT_PORT` to `<private host address>:7654`, the address reached by the
-  edge, never all interfaces on a public server
+- in docker-compose.yml, `ports:` to `"<private host address>:7654:7654"`, the
+  address reached by the edge, never all interfaces on a public server
 - `TRUSTED_PROXY_CIDR` to the exact source host seen from inside the
   container: one IPv4 address (no prefix or `/32`) or unbracketed IPv6 address
   (no prefix or `/128`). Docker preserves the source address of traffic arriving

@@ -1,0 +1,15 @@
+# Laid over docker-compose.yml by image-smoke.sh: the image under test, a
+# loopback port and a throwaway data folder, so a smoke run never touches the
+# real ./data, ./profiles or .env beside the compose file.
+services:
+  print-farm:
+    image: ${SMOKE_IMAGE:?}
+    ports: !override
+      - "127.0.0.1:${SMOKE_PORT:?}:7654"
+    volumes: !override
+      - ${SMOKE_DATA:?}:/data
+      - ${SMOKE_PROFILES:?}:/profiles:ro
+    # The shop is set up from the browser alone: no .env.
+    env_file: !reset []
+    mem_limit: 8g
+    memswap_limit: 8g
