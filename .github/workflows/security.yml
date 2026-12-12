@@ -189,6 +189,10 @@ jobs:
           MAX_SESSION_UPLOAD_MB: "20"
           UPLOAD_WINDOW_MB: "20"
           WORKER_CONCURRENCY: "1"
+          # A new shop takes no quotes until it has a printer and a live
+          # filament preset (no built-in presets); the flow test gets both.
+          PRINTER_SPEC_FILE: ${{ github.workspace }}/apps/worker/test-fixtures/profile-set/printer.json
+          PROFILES_DIR: ${{ github.workspace }}/apps/worker/test-fixtures/profile-set
         run: |
           set -euo pipefail
           flow_root="$(mktemp -d)"
@@ -228,6 +232,7 @@ jobs:
           # One disposable database file shared by api and worker, as in production.
           export DATABASE_PATH="$flow_root/flow-integration.sqlite"
           pnpm --filter @print/db migrate
+          (cd apps/server && bun scripts/seed-flow-shop.ts)
           export UPLOAD_DIR="$flow_root/uploads"
           export PDF_DIR="$flow_root/pdfs"
           export SLICE_WORK_DIR="$flow_root/slice-jobs"
