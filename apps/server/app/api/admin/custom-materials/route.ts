@@ -7,7 +7,7 @@ import {
 } from "@print/shared";
 import { jsonError, readJsonBody, requireAdminApi } from "@/lib/api-util";
 import { assertSameOrigin } from "@/lib/security";
-import { getReadyCustomMaterials, saveCustomMaterials } from "@/lib/catalog-availability";
+import { getReadyMaterials, saveCustomMaterials } from "@/lib/catalog-availability";
 
 const MAX_BODY_BYTES = 16 * 1024;
 
@@ -40,5 +40,5 @@ export async function PUT(request: Request) {
       `${which}: use 1–${CUSTOM_MATERIAL_NAME_MAX} letters, numbers, spaces and . , + - / ( ) % &, starting with a letter or number.`,
     );
   }
-  return Response.json(toPublicCatalog(saved, await getReadyCustomMaterials()));
+  return Response.json(toPublicCatalog(saved, await getReadyMaterials()));
 }

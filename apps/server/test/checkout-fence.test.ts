@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it } from "bun:test";
 import { vi } from "@print/shared/test-vi";
+import { FILAMENT_SLOTS } from "@print/shared";
 import { findSlice, get, sql } from "@print/db";
-import { insertModel, insertSlice, useTestDatabase } from "@print/db/testing";
+import { insertModel, insertSlice, useTestDatabase, insertLiveFilaments } from "@print/db/testing";
 import { DEFAULT_MODEL_CONFIG } from "@print/shared";
 const __actual = [
   { ...(await import("@print/db")) } as typeof import("@print/db"),
@@ -67,6 +68,8 @@ function checkoutRequest() {
 beforeEach(async () => {
   vi.clearAllMocks();
   useTestDatabase();
+  // A shop on sale: every material has the owner's live preset.
+  await insertLiveFilaments(FILAMENT_SLOTS);
   const actual = __actual[0];
   mocks.findSessionModel.mockImplementation(actual.findSessionModel);
   mocks.findSliceByKey.mockImplementation(() => findSlice(SLICE_ID));

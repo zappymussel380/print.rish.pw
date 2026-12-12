@@ -44,10 +44,14 @@ if (Buffer.byteLength(sessionSecret, "utf8") < 32 || placeholder.test(sessionSec
   throw new Error("SESSION_SECRET must be at least 32 random bytes");
 }
 
-const adminHash = required("ADMIN_PASSWORD_HASH");
-const bcrypt = /^\$2[aby]\$(\d{2})\$[./A-Za-z0-9]{53}$/.exec(adminHash);
-if (!bcrypt || Number(bcrypt[1]) < 12) {
-  throw new Error("ADMIN_PASSWORD_HASH must be a bcrypt hash with cost 12 or higher");
+// Optional: unset, the owner's own password is kept in the database, created
+// on first visit with the one-time setup code from the container log.
+const adminHash = process.env.ADMIN_PASSWORD_HASH;
+if (adminHash) {
+  const bcrypt = /^\$2[aby]\$(\d{2})\$[./A-Za-z0-9]{53}$/.exec(adminHash);
+  if (!bcrypt || Number(bcrypt[1]) < 12) {
+    throw new Error("ADMIN_PASSWORD_HASH must be a bcrypt hash with cost 12 or higher");
+  }
 }
 
 const databasePath = process.env.DATABASE_PATH || "/data/db/print.sqlite";

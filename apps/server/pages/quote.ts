@@ -11,7 +11,7 @@ import { getCatalogAvailability } from "../lib/catalog-availability";
 import { env } from "../lib/env";
 import { getMaterialHelper, toPublicHelper } from "../lib/material-helper";
 import { getPricing } from "../lib/pricing-settings";
-import { getPrinterSpec } from "../lib/printer";
+import { getPrinterSpec, shopReady } from "../lib/printer";
 import { getRetention } from "../lib/retention-settings";
 import { getShippingConfig } from "../lib/shipping-settings";
 import { getSiteProfile } from "../lib/site-profile";
@@ -55,6 +55,14 @@ function dataBlock(data: QuotePageData): SafeHtml {
 const spinner = (label: string) => html`<span data-busy hidden>${icon("loader", "icon-sm spin", 2)} ${label}</span>`;
 
 export async function quotePage(_request: Request, pathname: string): Promise<Response> {
+  // A new shop takes no quotes until its printer and a filament are set up.
+  if (!(await shopReady())) {
+    const body = html`<div class="container page">
+${pageIntro("Instant quote", "Coming soon.", "We're setting up our printer and materials. Instant quotes open here shortly — until then, get in touch and we'll quote by hand.")}
+<p class="mt-8"><a href="/contact" class="btn-pill">Contact us</a></p>
+</div>`;
+    return renderPage({ pathname, title: "Quote", body });
+  }
   const data = await pageData();
   const { pricing, tax } = data.catalog;
   const body = html`<div class="container page">

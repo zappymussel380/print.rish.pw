@@ -1,6 +1,8 @@
 /**
- * Admin → Filament: the shop's own materials (custom-materials) and, in
- * advanced mode, the owner's own OrcaSlicer presets (slicer-profiles). Both
+ * Admin → Filament: the shop's own materials (custom-materials) and the
+ * owner's own OrcaSlicer presets (slicer-profiles): a filament preset for every
+ * material sold (none are built in) and, in advanced mode, the printer and its
+ * processes too. Both
  * read the slicer-profile state, polled while a test slice runs; when one
  * settles the page reloads, so Catalog knows a material can go on sale.
  */
@@ -287,7 +289,9 @@ export function mountCustomMaterials(ed: Editor, catalog: { materials: PublicMat
               material?.setup?.ready && !material.enabled ? h("span", { class: "muted" }, " · ready: switch it on in Catalog, and give it a colour") : null,
             ),
             slot?.lastError ? h("p", { class: "hint hint-danger", role: "alert" }, `The last profile didn't pass, so nothing changed: ${slot.lastError}`) : null,
-            savedName
+            savedName && slot?.fromFolder
+              ? h("p", { class: "hint hint-faint" }, `This profile comes from the profiles folder on the server (filament/${id}/). Change or remove the file there and restart the shop to update it.`)
+              : savedName
               ? h(
                   "div",
                   { class: "inline-row" },
@@ -355,9 +359,10 @@ const STATUS_TEXT: Record<SlicerProfilesState["uploads"][number]["status"], stri
 /** The shop's own materials have their own card above. */
 const isCustomFilamentSlot = (slot: ProfileSlot) => (CUSTOM_FILAMENT_SLOTS as readonly string[]).includes(slot);
 
-/** Advanced mode: the owner's own OrcaSlicer presets. Every upload is test
- *  sliced before it replaces what's live; a slot without an upload keeps the
- *  preset the installer set up. */
+/** The owner's own OrcaSlicer presets: a filament preset per material sold,
+ *  and in advanced mode the printer and its processes. Every upload is test
+ *  sliced before it replaces what's live; a printer or process row without an
+ *  upload keeps the printer's own preset, a material without one isn't sold. */
 export function mountSlicerProfiles(ed: Editor): void {
   const s = { pendingSlot: null as ProfileSlot | null, error: null as string | null, notice: null as string | null };
   let uploadSlot: ProfileSlot | null = null;
@@ -386,7 +391,7 @@ export function mountSlicerProfiles(ed: Editor): void {
     render();
     const result = await api<SlicerProfilesState>(`${PROFILES_API}?slot=${encodeURIComponent(slot)}`, { method: "DELETE" });
     s.pendingSlot = null;
-    if (!result.ok || !result.data) s.error = messageOf(result, "Couldn't switch back to the installed preset.");
+    if (!result.ok || !result.data) s.error = messageOf(result, "Couldn't remove that preset.");
     else {
       setProfiles(result.data);
       reloadPage();
@@ -405,7 +410,15 @@ export function mountSlicerProfiles(ed: Editor): void {
         h(
           "p",
           { class: "hint hint-faint mt-1" },
-          "Upload presets you've tuned in OrcaSlicer: a whole printer as a bundle (File → Export → Export Preset Bundle → Printer bundle) or single presets as .json. Every upload is test-sliced before it replaces anything, and a row without an upload keeps the preset the installer set up.",
+          profiles.slots.some((r) => r.slot === "machine")
+            ? "Upload presets you've tuned in OrcaSlicer: a whole printer as a bundle (File → Export → Export Preset Bundle → Printer bundle) or single presets as .json. Every upload is test-sliced before it replaces anything. A printer or process row without an upload uses the printer's own preset; a material without a filament preset isn't on sale."
+            : "Upload the filament preset you print each material with (in OrcaSlicer: the filament's settings → Export → .json). Every upload is test-sliced before quotes use it. No material comes with a preset, so one without yours isn't on sale.",
+        ),
+        h(
+          "p",
+          { class: "hint hint-faint mt-1" },
+          "Rows marked “from the profiles folder” come from the files in the profiles folder on the server (printer/, process/, filament/): change or remove a file there and restart the shop to update them. ",
+          h("a", { href: "/admin/setup", class: "underline" }, "Setup tour"),
         ),
       ),
       h(
@@ -427,11 +440,19 @@ export function mountSlicerProfiles(ed: Editor): void {
                   { class: "hint hint-faint mt-0h" },
                   r.live
                     ? [h("span", { class: "muted" }, r.live.presetName), ` · ${r.live.originalName}`, r.live.testGrams != null ? ` · test cube ${r.live.testGrams.toFixed(1)} g` : ""]
-                    : "Installed preset",
-                  r.testing ? h("span", { class: "accent" }, " · testing an upload…") : null,
+                    : r.slot === "machine" && !printer.ready
+                      ? "Not set up yet"
+                      : r.slot.startsWith("filament:")
+                        ? "No preset yet — not on sale"
+                        : "The printer's own preset",
+                  r.testing ? h("span", { class: "accent" }, " · testing…") : null,
+                  r.fromFolder ? h("span", { class: "accent" }, " · from the profiles folder") : null,
                 ),
+                r.lastError ? h("p", { class: "hint hint-danger mt-0h" }, `Didn't pass, so nothing changed: ${r.lastError}`) : null,
               ),
-              h(
+              r.fromFolder
+                ? null
+                : h(
                 "div",
                 { class: "inline-row nowrap" },
                 button(
@@ -444,7 +465,9 @@ export function mountSlicerProfiles(ed: Editor): void {
                   },
                   { ghost: true, busy, busyText: "Working…", attrs: { "aria-label": `Upload ${r.label}` } },
                 ),
-                r.live ? button("Use installed", () => void switchToInstalled(r.slot), { ghost: true, disabled: busy }) : null,
+                r.live
+                  ? button(r.slot.startsWith("filament:") ? "Remove" : "Use the printer's own", () => void switchToInstalled(r.slot), { ghost: true, disabled: busy })
+                  : null,
               ),
             );
           }),
@@ -463,7 +486,7 @@ export function mountSlicerProfiles(ed: Editor): void {
                 h(
                   "li",
                   { class: "text-xs" },
-                  h("p", null, h("span", { class: "strong-600 muted" }, u.originalName), " ", h("span", { class: u.status === "failed" ? "danger" : "faint" }, `· ${STATUS_TEXT[u.status]}`)),
+                  h("p", null, h("span", { class: "strong-600 muted" }, u.originalName), u.source === "folder" ? h("span", { class: "faint" }, " (profiles folder)") : null, " ", h("span", { class: u.status === "failed" ? "danger" : "faint" }, `· ${STATUS_TEXT[u.status]}`)),
                   u.error ? h("p", { class: "danger mt-0h" }, u.error) : null,
                   u.presets.filter((p) => p.note).map((p) => h("p", { class: "faint mt-0h" }, `${p.presetName}: ${p.note}`)),
                 ),

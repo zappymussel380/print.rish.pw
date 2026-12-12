@@ -81,9 +81,10 @@ describe("compressResponse", () => {
 });
 
 describe("served through the router", () => {
+  // Bundling and compressing every client script takes several seconds.
   beforeAll(async () => {
     await loadAssets();
-  });
+  }, 60_000);
   beforeEach(() => {
     useTestDatabase();
   });

@@ -1,101 +1,104 @@
 # Deployment
 
-Production is a Docker Compose stack behind one public reverse proxy. The edge
-terminates TLS and reaches compose port 8080 only over a private/LAN/Tailscale
-route.
+Production is one container — the print-farm image — behind one public reverse
+proxy. The edge terminates TLS and reaches the container's port 7654 only over
+a private/LAN/Tailscale route.
 
 ```text
-Internet -> public reverse proxy (TLS) -> private route -> compose nginx:8080 -> api
-                                                        api + worker share one SQLite file (db volume)
+Internet -> public reverse proxy (TLS) -> private route -> :7654 print-farm container
+                                                            nginx -> web (Bun, 127.0.0.1:3001)
+                                                            worker (OrcaSlicer), SQLite in /data/db
 ```
+
+Inside, the s6-overlay supervisor starts `init` (data-dir ownership, first-boot
+secrets, rendered configs, printer profiles), a one-shot `migrate` (a backup
+before a new version, then SQLite migrations), then the web, the worker
+and nginx. If `init` or `migrate` fails, the container stops instead of serving
+a half-started shop. See [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## 1. Prerequisites
 
 - Docker Engine and Docker Compose v2
-- This repository checked out
+- This repository checked out (for `docker-compose.yml`; the image itself comes
+  from `ghcr.io/mokshmridul/print-farm`)
 - DNS pointing at the public reverse proxy
 - A valid TLS certificate at that proxy
 - Encrypted off-host backup storage
 
-Node is not required on the production host unless generating the admin hash
-outside a container. Development/tooling requires Node.js 24 or newer.
-
-## 2. Configure secrets
+## 2. Configure
 
 ```bash
 cp .env.example .env
 chmod 0600 .env
 ```
 
-Generate independent random values. Do not reuse passwords:
+There are no secrets to generate: the container creates the session secret on
+first boot (64 hex characters, from `openssl rand`) and keeps it root-only in
+`/data/secrets`. The admin password is created in the browser on first visit,
+with the one-time setup code from the container log.
 
-```bash
-openssl rand -hex 32   # SESSION_SECRET
-pnpm --filter @print/server hash-password
-```
+Set:
 
-The password helper prompts on the terminal (at least 12 characters, at most 72
-UTF-8 bytes), so plaintext is not exposed in shell history or process listings.
-Double every `$` in the resulting bcrypt hash to `$$` in Compose `.env`.
-
-There are no database credentials: the database is a SQLite file on the `db`
-volume, which Compose mounts into migrate, api and worker only.
-
-Also set:
-
-- `APP_ORIGIN=https://print.rish.pw`
-- `PROXY_BIND` to the private host address reached by the edge, never
-  `0.0.0.0`
-- `TRUSTED_PROXY_CIDR` to the exact source host seen from the edge: one IPv4
-  address (no prefix or `/32`) or unbracketed IPv6 address (no prefix or `/128`)
+- `APP_ORIGIN=https://print.example.com`
+- `PRINT_PORT` to `<private host address>:7654`, the address reached by the
+  edge, never all interfaces on a public server
+- `TRUSTED_PROXY_CIDR` to the exact source host seen from inside the
+  container: one IPv4 address (no prefix or `/32`) or unbracketed IPv6 address
+  (no prefix or `/128`). Docker preserves the source address of traffic arriving
+  on a non-loopback published address; a proxy on the same host using a loopback bind
+  appears as the Docker network's gateway instead.
+- the admin login: neither `ADMIN_PASSWORD` nor `ADMIN_PASSWORD_HASH`, and
+  create it on the first visit with the setup code from the logs; or pin one of
+  them (a hash in single quotes)
 - optional provider/business values documented in [ENV.md](ENV.md)
 
-## 3. Build, migrate, and start
+Moving an existing deployment here? Pin its `SESSION_SECRET` in `.env` (admin
+settings sealed with it stay readable) and see [MAINTENANCE.md](MAINTENANCE.md#moving-an-existing-database-in)
+for the database.
+
+## 3. Start
 
 ```bash
 docker compose config --quiet
-docker compose up -d --build
-docker compose ps
-docker compose logs migrate
+docker compose pull            # or: docker compose build
+docker compose up -d
+docker compose ps              # wait for "healthy"
+docker compose logs --tail 80
 ```
 
-Compose fails interpolation when `TRUSTED_PROXY_CIDR` is empty. The proxy then
-validates it again before nginx template expansion and refuses broad prefixes,
-hostnames, lists, malformed addresses, and configuration metacharacters.
+The renderer validates `TRUSTED_PROXY_CIDR` before nginx starts and refuses
+broad prefixes, hostnames, lists, malformed addresses and configuration
+metacharacters; the container then stops with the reason in its log. Empty, no
+forwarder is trusted: every peer is served as itself. That suits a local test,
+never production behind a proxy, where every visitor would share the proxy's
+rate limits.
 
-The one-shot `migrate` service must exit with status 0 before api or worker can
-start. It applies any pending SQLite migrations. To rerun it by hand:
+Migrations run on every start, before web and worker. `print-farm restore`
+migrates the snapshot it restores by itself.
 
-```bash
-docker compose run --rm migrate
-docker compose up -d api worker
-```
+The image is large because it includes OrcaSlicer.
 
-The worker image is large because it includes OrcaSlicer. For encrypted
-bind-mounted storage, include `docker-compose.vault.yml` as described in
-[STORAGE_VAULT_LXC.md](STORAGE_VAULT_LXC.md).
-
-Check service health from inside the compose proxy, where the published-port
-transport allowlist does not apply:
+Check health from inside the container, where the transport allowlist does not
+apply:
 
 ```bash
-docker compose exec -T proxy wget -qO- http://api:3001/api/health
+docker compose exec print-farm print-farm health && echo healthy
 ```
 
 After the outer edge is configured, also verify the complete trusted path with
-`curl --fail --silent --show-error https://print.rish.pw/api/health`. A host-side
-curl to the private bind may correctly receive 403 because compose nginx accepts
-HTTP only from `TRUSTED_PROXY_CIDR`.
+`curl --fail --silent --show-error https://print.example.com/api/health`. A host-side
+curl to the private bind may correctly receive 403 because the container's
+nginx accepts HTTP only from `TRUSTED_PROXY_CIDR`.
 
 ## 4. Public reverse proxy
 
-There must be only one public ingress. Firewall compose port 8080 so only that
+There must be only one public ingress. Firewall port 7654 so only that
 exact proxy host can reach it. The outer edge must redirect HTTP, terminate TLS,
 **overwrite** (not append or preserve) `X-Real-IP` and `X-Forwarded-For` with the
 TCP client's address, set the original scheme, omit query strings and referrers
 from logs, and grant the large body allowance only to the exact upload endpoint.
-The compose proxy independently overwrites both IP headers before they reach the
-application and returns 403 to any transport peer other than the configured
+The container's nginx independently overwrites both IP headers before they reach
+the application and returns 403 to any transport peer other than the configured
 outer edge host. The firewall remains mandatory as the first boundary.
 
 ### Plain nginx example
@@ -107,13 +110,13 @@ log_format print_no_args '$remote_addr - $remote_user [$time_local] '
 
 server {
     listen 80;
-    server_name print.rish.pw;
+    server_name print.example.com;
     return 301 https://$host$request_uri;
 }
 
 server {
     listen 443 ssl http2;
-    server_name print.rish.pw;
+    server_name print.example.com;
     # ssl_certificate / ssl_certificate_key managed by your ACME client
 
     access_log /var/log/nginx/print.access.log print_no_args;
@@ -133,7 +136,7 @@ server {
         client_max_body_size 301m;
         client_body_timeout 120s;
         proxy_request_buffering off;
-        proxy_pass http://<PROXY_BIND_ADDRESS>:8080;
+        proxy_pass http://<PROXY_BIND_ADDRESS>:7654;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
@@ -143,7 +146,7 @@ server {
     }
 
     location / {
-        proxy_pass http://<PROXY_BIND_ADDRESS>:8080;
+        proxy_pass http://<PROXY_BIND_ADDRESS>:7654;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
@@ -159,7 +162,7 @@ other sensitive query data from entering access logs. Do not add
 `$http_referer` to this vhost's log format. Nginx error messages can contain
 the complete request target, so the example records only `crit` and higher;
 this trades routine proxy warnings for
-query privacy. Use api logs, edge health, and `docker compose ps` for ordinary
+query privacy. Use web logs, edge health, and `docker compose ps` for ordinary
 diagnosis. Keep the 301 MiB streaming exception exact; granting it to `/` lets
 small JSON endpoints become buffering/slow-body targets at the edge.
 
@@ -177,52 +180,54 @@ small JSON endpoints become buffering/slow-body targets at the edge.
 - Confirm NPM's generated location overwrites both `X-Real-IP` and
   `X-Forwarded-For` with `$remote_addr`; it must not pass a browser-supplied
   forwarding chain through unchanged.
-- Set `TRUSTED_PROXY_CIDR` and the port-8080 firewall allowlist to the one NPM
-  source host as observed by the compose proxy.
+- Set `TRUSTED_PROXY_CIDR` and the port-7654 firewall allowlist to the one NPM
+  source host as observed by the container.
 
 ### Verify the proxy trust cutover
 
 Perform this before opening production traffic:
 
-1. Firewall port 8080 to the expected outer edge source first. Do not temporarily
+1. Firewall port 7654 to the expected outer edge source first. Do not temporarily
    expose it publicly to discover the source address. Set the expected exact host
    in `TRUSTED_PROXY_CIDR`; if NAT makes it uncertain, use a deliberately
    nonmatching host such as `127.0.0.1` for this short discovery window.
 2. Send a request with a unique path through the outer edge. A wrong provisional
    value safely returns 403 but still writes an access entry. Inspect
-   `docker compose logs proxy`: each line records `peer=<transport>` and
+   `docker compose logs`: each nginx line records `peer=<transport>` and
    `client=<adopted browser>`, without query strings or referrers. Set
-   `TRUSTED_PROXY_CIDR` to that exact `peer` host and recreate the proxy with
-   `docker compose up -d --force-recreate proxy`.
+   `TRUSTED_PROXY_CIDR` to that exact `peer` host and recreate the container
+   with `docker compose up -d`.
 3. Request through the edge from two known client networks. Their log entries
    must have the same expected `peer` but distinct, correct `client` addresses.
    If `peer` and `client` remain identical, the trusted host is wrong or the
    outer edge did not overwrite `X-Real-IP`.
-4. From the trusted edge host only, make a direct probe to port 8080 with a
-   reserved test address such as `X-Real-IP: 192.0.2.123`; the compose log should
+4. From the trusted edge host only, make a direct probe to port 7654 with a
+   reserved test address such as `X-Real-IP: 192.0.2.123`; the container log should
    show the edge as `peer` and the marker as `client`. Then confirm a non-edge
-   host cannot connect to port 8080 at all. If a controlled firewall test does
-   let that host connect, compose nginx must return 403 without proxying it.
+   host cannot connect to port 7654 at all. If a controlled firewall test does
+   let that host connect, the container's nginx must return 403 without proxying it.
 
 Trust a NAT/subnet-router address only when the firewall guarantees that other
-clients sharing that source cannot reach port 8080. The validator intentionally
+clients sharing that source cannot reach port 7654. The validator intentionally
 does not permit trusting an entire Docker, LAN, or tailnet subnet.
 
 For local-only routing use a separate LAN name or split DNS. Do not create a
-second publicly reachable path to port 8080.
+second publicly reachable path to port 7654.
 
 ## 5. Operations
 
 ```bash
-docker compose logs -f api worker
-docker compose restart api
-docker compose pull
-docker compose up -d --build
+docker compose logs -f --tail 100
+docker compose restart
+docker compose pull && docker compose up -d     # new image
+docker compose exec -T print-farm print-farm backup > print.sqlite
 ```
 
 Review migration SQL, image-digest updates, CI scans, backups, and the Orca
 smoke gate before deploying. See [MAINTENANCE.md](MAINTENANCE.md) and
 [SECURITY.md](SECURITY.md).
 
-Only compose nginx publishes a port. There is no database or cache server; the
-worker container has no network at all (`network_mode: none`).
+Only the container's nginx listens outside it. The web listens on 127.0.0.1
+inside the container; the database is a file in `/data/db` owned by the web's
+unprivileged user, which the worker's orchestrator shares and the sandboxed
+slicer jobs cannot read.

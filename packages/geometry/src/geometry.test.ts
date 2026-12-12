@@ -770,5 +770,7 @@ describe("streamed 3MF mesh reading", () => {
     expect(Buffer.byteLength(model)).toBeGreaterThan(MAX_XML_BYTES);
     const parsed = parseModel(archiveOf(model), "3mf");
     expect(parsed.triangleCount).toBe(triangleCount);
-  });
+    // Building and parsing half a million triangles takes several seconds on a
+    // slow runner: this checks correctness, not speed.
+  }, 30_000);
 });

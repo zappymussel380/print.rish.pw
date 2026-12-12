@@ -40,7 +40,7 @@ describe("health route", () => {
     const response = await getHealth();
 
     expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toEqual({ ok: true, db: true, worker: true });
+    await expect(response.json()).resolves.toMatchObject({ ok: true, db: true, worker: true, boot: expect.any(String) });
     expect(mocks.observe).toHaveBeenCalledWith(true);
   });
 
@@ -50,7 +50,7 @@ describe("health route", () => {
     const response = await getHealth();
 
     expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toEqual({ ok: true, db: true, worker: false });
+    await expect(response.json()).resolves.toMatchObject({ ok: true, db: true, worker: false, boot: expect.any(String) });
     expect(mocks.observe).toHaveBeenCalledWith(false);
   });
 

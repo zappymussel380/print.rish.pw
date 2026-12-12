@@ -2,6 +2,10 @@
  * The public marketing pages, server-rendered.
  */
 import {
+  FILAMENT_MATRIX,
+  FILAMENT_MATRIX_SOURCES,
+  FILAMENT_PURPOSES,
+  RATING_WORDS,
   formatPaise,
   formatTaxRate,
   isCustomMaterial,
@@ -14,6 +18,8 @@ import {
   materialName,
   materialsPageEntries,
   type CustomMaterialNames,
+  type FilamentMatrixEntry,
+  type FilamentRating,
   type MaterialId,
   type RecentPrint,
   type StockMaterialId,
@@ -277,6 +283,68 @@ ${pageIntro(
 
 /* ------------------------------------------------------------- materials */
 
+/** One sequential hue (the shop's accent) mixed into the surface: more accent
+ *  for a better rating, monotone in both themes and capped where the cell's
+ *  text keeps its contrast. */
+const tint = (r: FilamentRating) => `background: color-mix(in oklab, var(--accent) ${r * 11}%, var(--surface))`;
+const pips = (r: FilamentRating) =>
+  html`<span class="pips" aria-hidden="true">${[1, 2, 3, 4, 5].map((i) => html`<span class="${i <= r ? "pip pip-on" : "pip"}"></span>`)}</span>`;
+
+/** Which filament for what: seven filaments against seven jobs, rated 1–5.
+ *  The rating is the cell's word and pips (never colour alone); pointing at or
+ *  focusing a cell shows the reason under the table (./client/site.ts). */
+function filamentMatrix(): SafeHtml {
+  const first = FILAMENT_MATRIX.at(-1)!;
+  const heat = FILAMENT_PURPOSES.find((p) => p.key === "heat")!;
+  const reason = (f: FilamentMatrixEntry, p: (typeof FILAMENT_PURPOSES)[number]) =>
+    html`<span class="strong-650">${f.name} · ${p.label}: ${RATING_WORDS[f.ratings[p.key]]}.</span> <span class="muted">${f.notes[p.key]}</span> <span class="faint">Best for: ${f.bestFor}</span>`;
+  return html`<section aria-labelledby="filament-matrix-title" class="matrix mt-12">
+  <h2 id="filament-matrix-title" class="section-title matrix-title">Which filament for what?</h2>
+  <p class="mt-2 text-sm muted matrix-lede">Seven common filaments, rated against each other for the jobs parts usually have to do. <span class="md-inline">Point at a rating to see why.</span> Grades and brands differ, so treat it as a guide and mention what the part is for when you quote.</p>
+  <div class="matrix-key mt-4" aria-hidden="true">${([1, 3, 5] as const).map(
+    (r) => html`<span class="matrix-key-item"><span class="matrix-chip" style="${tint(r)}">${pips(r)}</span>${RATING_WORDS[r]}</span>`,
+  )}</div>
+  <div class="matrix-wide mt-5">
+    <div class="table-scroll">
+      <table class="matrix-table">
+        <caption class="sr-only">Filaments rated 1 (poor) to 5 (excellent) for each purpose</caption>
+        <thead><tr>
+          <th scope="col"><span class="eyebrow eyebrow-sm">Filament</span></th>
+          ${FILAMENT_PURPOSES.map((p) => html`<th scope="col" title="${p.hint}">${p.label}</th>`)}
+          <th scope="col">Heat deflection</th>
+        </tr></thead>
+        <tbody>${FILAMENT_MATRIX.map(
+          (f) => html`<tr>
+          <th scope="row"><span class="block strong-650">${f.name}</span><span class="block text-xs faint">${f.family}</span></th>
+          ${FILAMENT_PURPOSES.map((p) => {
+            const r = f.ratings[p.key];
+            return html`<td tabindex="0" class="matrix-cell" style="${tint(r)}" aria-label="${`${f.name}, ${p.label}: ${r} of 5, ${RATING_WORDS[r]}. ${f.notes[p.key]}`}" data-matrix-cell data-reason="${reason(f, p).value}">${pips(r)}<span class="block text-xs strong-600 mt-1">${RATING_WORDS[r]}</span></td>`;
+          })}
+          <td class="text-xs muted num">${f.heatDeflection}</td>
+        </tr>`,
+        )}</tbody>
+      </table>
+    </div>
+    <p class="tile matrix-reason mt-3" aria-live="polite" data-matrix-reason>${reason(first, heat)}</p>
+  </div>
+  <div class="matrix-cards mt-5">${FILAMENT_MATRIX.map(
+    (f) => html`<article class="tile matrix-card">
+    <h3 class="strong-650">${f.name}</h3>
+    <p class="text-xs faint">${f.family} · heat deflection ${f.heatDeflection}</p>
+    <dl class="matrix-dl mt-3">${FILAMENT_PURPOSES.map((p) => {
+      const r = f.ratings[p.key];
+      return html`<div><dt class="muted">${p.label}</dt><dd><span class="matrix-chip" style="${tint(r)}" aria-label="${`${r} of 5, ${RATING_WORDS[r]}`}">${pips(r)}<span class="text-xs strong-600">${RATING_WORDS[r]}</span></span><span class="block text-xs faint mt-0h">${f.notes[p.key]}</span></dd></div>`;
+    })}</dl>
+    <p class="mt-3 text-xs muted"><span class="strong-600">Best for:</span> ${f.bestFor}</p>
+  </article>`,
+  )}</div>
+  <details class="mt-4 text-xs faint">
+    <summary>Sources</summary>
+    <ul class="matrix-sources mt-2">${FILAMENT_MATRIX_SOURCES.map((src) => html`<li><a href="${src.url}" class="underline" rel="noopener noreferrer">${src.label}</a></li>`)}</ul>
+  </details>
+</section>`;
+}
+
 /** "PLA or PETG", "PLA, PETG or ABS". */
 function orJoin(items: readonly string[]): string {
   return items.length <= 1 ? (items[0] ?? "") : `${items.slice(0, -1).join(", ")} or ${items.at(-1)}`;
@@ -304,6 +372,9 @@ ${pageIntro(
     : `${pair ? "Both" : "All of them"} print beautifully on the ${printer}. The right choice depends on where the part lives and what it has to survive.`,
 )}
 
+${filamentMatrix()}
+
+<h2 class="section-title measure-4 mt-16 matrix-title">What we print with</h2>
 <div class="measure-4 mt-10 guide-list-wrap">
   <div class="guide-list">
     ${MATERIAL_GUIDE_ROWS.map(

@@ -41,7 +41,7 @@ async function defaultDescription(): Promise<string> {
   return `Upload STL, 3MF, OBJ or AMF models and get an instant, transparent 3D-printing quotation. ${offer}, priced from real slicing data.`;
 }
 
-// A bare domain in the footer note ("A rish.pw project") becomes a link.
+// A bare domain in the footer note ("A example.com project") becomes a link.
 const DOMAIN = /\b([a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,})\b/i;
 
 function footerNote(note: string): SafeHtml {
@@ -109,7 +109,7 @@ ${options.body}
     <nav aria-label="Footer" class="footer-nav">
       ${NAV.map((item) => html`<a href="${item.href}">${item.label}</a>`)}
     </nav>
-    <p>${footerNote(profile.footerNote || profile.brandName)}${profile.city ? ` · ${profile.city}, India` : " · India"}</p>
+    <p>${footerNote(profile.footerNote || profile.brandName)}${profile.city ? ` · ${profile.city}` : ""}</p>
   </div>
 </footer>
 </body>

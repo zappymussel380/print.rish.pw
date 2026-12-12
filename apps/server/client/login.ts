@@ -1,4 +1,5 @@
-/** /admin/login: posts the password, then goes to ?next= (admin paths only). */
+/** /admin/login: posts the password, then goes to ?next= (admin paths only).
+ *  On a new shop, the first-run form creates the password with the setup code. */
 import { errorMessage, postJson, setBusy, showText } from "./forms";
 
 const form = document.querySelector<HTMLFormElement>("[data-login-form]");
@@ -26,6 +27,40 @@ if (form) {
     } catch (error) {
       showText(formError, error instanceof Error ? error.message : "Login failed");
       password.setAttribute("aria-invalid", "true");
+      setBusy(submit, false);
+    }
+  });
+}
+
+const claim = document.querySelector<HTMLFormElement>("[data-claim-form]");
+if (claim) {
+  const field = (name: string) => claim.elements.namedItem(name) as HTMLInputElement;
+  const code = field("code");
+  const password = field("password");
+  const confirm = field("confirm");
+  const submit = claim.querySelector<HTMLButtonElement>("[data-submit]")!;
+  const formError = claim.querySelector<HTMLElement>("[data-form-error]");
+
+  const sync = () => (submit.disabled = !code.value.trim() || password.value.length < 12 || !confirm.value);
+  for (const input of [code, password, confirm]) input.addEventListener("input", sync);
+  sync();
+
+  claim.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    showText(formError, "");
+    if (password.value !== confirm.value) {
+      showText(formError, "The two passwords don't match.");
+      confirm.setAttribute("aria-invalid", "true");
+      return;
+    }
+    confirm.removeAttribute("aria-invalid");
+    setBusy(submit, true);
+    try {
+      const response = await postJson("/api/admin/claim", { code: code.value, password: password.value });
+      if (!response.ok) throw new Error(await errorMessage(response, "That didn't work"));
+      location.assign("/admin");
+    } catch (error) {
+      showText(formError, error instanceof Error ? error.message : "That didn't work");
       setBusy(submit, false);
     }
   });

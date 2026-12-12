@@ -68,12 +68,12 @@ skip. Add a new file rather than editing an old one.
 
 ```bash
 DATABASE_PATH=./.data/print.sqlite pnpm db:migrate     # development
-docker compose run --rm migrate                        # production / compose
+docker compose restart                                 # the image migrates on every start
 ```
 
-Production does not migrate from a serving process. The `migrate` service (the
-server image's `migrate` target: Bun running `packages/db/src/cli.ts` over the
-`.sql` files, no network) runs first, and api and worker start only after
+Production does not migrate from a serving process. The image's `migrate`
+one-shot (Bun running `packages/db/src/cli.ts` over the `.sql` files, after a
+snapshot when the image version changed) runs first, and web and worker start only after
 it exits successfully.
 
 ## Queries
@@ -122,44 +122,22 @@ enforced inside the claim. `packages/db/src/kv.ts` replaces the Redis keys
 
 ## Backups
 
-`docker compose run --rm -T --no-deps migrate backup > print-$(date +%F).sqlite`
-writes a consistent snapshot (`VACUUM INTO`) while the site keeps running.
-Restore with api and worker stopped:
+`docker compose exec -T print-farm print-farm backup > print-$(date +%F).sqlite`
+writes a consistent snapshot (`VACUUM INTO`) while the shop keeps running.
+`print-farm restore < print-….sqlite` runs `PRAGMA integrity_check` on the file
+before replacing anything, pauses web and worker meanwhile, keeps the database
+it replaces in `data/backups/`, and migrates the snapshot. See
+[MAINTENANCE.md](MAINTENANCE.md). The admin dashboard's settings backup is
+separate (JSON, settings and presets only).
 
-```bash
-docker compose stop api worker
-docker compose run --rm -T --no-deps migrate restore < print-2026-12-07.sqlite
-docker compose up -d
-```
+## Moving from PostgreSQL
 
-`restore` runs `PRAGMA integrity_check` on the file before replacing anything.
-The admin dashboard's settings backup is unchanged (JSON, settings only).
-
-## Moving from PostgreSQL (one time, December 2026)
-
-Installs older than the SQLite release kept their data in the `pgdata` volume.
-`update.sh` (and a re-run of `install.sh`) do the move automatically: stop the
-app services, export every application table with
-[`scripts/pg-export.sh`](../scripts/pg-export.sh), create the SQLite schema, and
-import with the migrate image's `pg-import` mode, which writes everything in one transaction, reads
-every row back and compares it column by column, and checks foreign keys before
-committing. Queue jobs and Redis keys are not carried over (they are transient).
-The `pgdata` and `redisdata` volumes are left untouched, so `update.sh
---rollback` returns to the PostgreSQL version with its data as it was at the
-move. Once the SQLite version has run well for a while, remove them:
-`docker volume rm print_pgdata print_redisdata`.
-
-By hand (the print.rish.pw deployment, which is not managed by `update.sh`):
-
-```bash
-docker compose stop web worker                         # old compose file, postgres still up
-scripts/pg-export.sh /root/pg-export                   # finds the postgres container by label
-git pull && docker compose build
-docker compose run --rm migrate
-chown -R 1001:1001 /root/pg-export
-docker compose run --rm -T -v /root/pg-export:/export:ro migrate pg-import /export
-docker compose up -d --remove-orphans                  # removes the postgres/redis containers, not their volumes
-```
+Older installs kept their data in PostgreSQL. `packages/db/src/pg-import.ts`
+(with [`scripts/pg-export.sh`](../scripts/pg-export.sh)) imports an export of
+every application table in one transaction, reads every row back and compares
+it column by column, and checks foreign keys before committing:
+`bun packages/db/src/pg-import-cli.ts <export dir>` with `DATABASE_PATH` set,
+on a freshly migrated database.
 
 ## PII
 

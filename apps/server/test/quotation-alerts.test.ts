@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it } from "bun:test";
 import { vi } from "@print/shared/test-vi";
+import { FILAMENT_SLOTS } from "@print/shared";
 import { findSlice, get, sql, type Quotation } from "@print/db";
-import { insertModel, insertSlice, useTestDatabase } from "@print/db/testing";
+import { insertModel, insertSlice, useTestDatabase, insertLiveFilaments } from "@print/db/testing";
 const __actual = [
   { ...(await import("@print/db")) } as typeof import("@print/db"),
   { ...(await import("@/lib/api-util")) } as typeof import("@/lib/api-util"),
@@ -119,6 +120,8 @@ const quotationRow = async () => {
 beforeEach(async () => {
   vi.clearAllMocks();
   useTestDatabase();
+  // A shop on sale: every material has the owner's live preset.
+  await insertLiveFilaments(FILAMENT_SLOTS);
   await insertModel({ id: MODEL_ID, sessionId: "session-1", originalName: "alert-test.stl", fileHash: "a".repeat(64), format: "stl" });
   await insertSlice({ id: SLICE_ID, status: "DONE", filamentGrams: 12.5, filamentMm: 4200, printSeconds: 3600, supportGrams: 0 });
   mocks.findSliceByKey.mockImplementation(() => findSlice(SLICE_ID));
@@ -130,7 +133,7 @@ beforeEach(async () => {
         name: "Alert Test",
         email: "customer@example.com",
         phone: "+919876543210",
-        city: "Guwahati",
+        city: "Springfield",
         notes: "",
       },
       items: [

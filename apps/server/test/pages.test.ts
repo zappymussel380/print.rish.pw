@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { beforeAll, beforeEach, describe, expect, it } from "bun:test";
-import { insertItem, insertQuotation, useTestDatabase } from "@print/db/testing";
+import { FILAMENT_SLOTS } from "@print/shared";
+import { insertItem, insertLiveFilaments, insertQuotation, useTestDatabase } from "@print/db/testing";
 import { escapeHtml, html, raw } from "@/pages/html";
 import { loadAssets } from "@/pages/assets";
 import { quotationAccessCookieName } from "@/lib/quotation-access";
@@ -9,9 +10,10 @@ import { handle } from "@/server/router";
 const get = (path: string, headers: Record<string, string> = {}) =>
   handle(new Request(`http://localhost${path}`, { headers }));
 
+// Bundling and compressing every client script takes several seconds.
 beforeAll(async () => {
   await loadAssets();
-});
+}, 60_000);
 
 beforeEach(() => {
   useTestDatabase();
@@ -85,7 +87,16 @@ describe("quote builder pages", () => {
     return JSON.parse(json) as { catalog: { materials: unknown[]; pricing: { setupFeePaise: number } }; maxModels: number };
   };
 
+  it("says 'coming soon' until the shop has a filament on sale", async () => {
+    const response = await get("/quote");
+    expect(response.status).toBe(200);
+    const body = await response.text();
+    expect(body).toContain("Coming soon.");
+    expect(body).not.toContain("data-dropzone");
+  });
+
   it("hands the builder the live catalog and limits", async () => {
+    await insertLiveFilaments(FILAMENT_SLOTS);
     const body = await (await get("/quote")).text();
     const page = data(body);
     expect(page.catalog.materials.length).toBeGreaterThan(0);

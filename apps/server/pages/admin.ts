@@ -19,14 +19,16 @@ import {
   type MaterialFamily,
   type MaterialId,
 } from "@print/shared";
-import { getReadyCustomMaterials, getStoredCatalogAvailability } from "../lib/catalog-availability";
+import { getReadyMaterials, getStoredCatalogAvailability } from "../lib/catalog-availability";
 import { getFaqSettings, getGeneratedFaq } from "../lib/faq";
 import { getMailConfig, toMailAdminView } from "../lib/mail-settings";
 import { getMaterialHelper } from "../lib/material-helper";
 import { getPricing } from "../lib/pricing-settings";
-import { advancedProfilesEnabled } from "../lib/printer";
+import { advancedProfilesEnabled, shopSetupGaps } from "../lib/printer";
 import { getRecentPrints } from "../lib/recent-prints";
 import { getRetention } from "../lib/retention-settings";
+import { serverSettingsView } from "../lib/server-settings";
+import { shouldOfferSetup } from "../lib/setup-wizard";
 import { isAdmin } from "../lib/session";
 import { getShippingConfig, toAdminView } from "../lib/shipping-settings";
 import { getStoredSiteProfile } from "../lib/site-profile";
@@ -47,12 +49,14 @@ export const ADMIN_SECTIONS = [
 
 type AdminPath = (typeof ADMIN_SECTIONS)[number]["href"];
 
-const PAGES: Record<AdminPath, () => Promise<AdminView>> = {
+const PAGES: Record<AdminPath | "/admin/setup", () => Promise<AdminView>> = {
   "/admin": dashboard,
   "/admin/filament": filament,
   "/admin/site": site,
   "/admin/recent-prints": recentPrints,
   "/admin/settings": settings,
+  // The setup tour: not in the nav; a new shop is sent here first.
+  "/admin/setup": setup,
 };
 
 interface AdminView {
@@ -72,9 +76,14 @@ export async function adminPage(_request: Request, pathname: string): Promise<Re
     const target = path === "/admin" ? "/admin/login" : `/admin/login?next=${encodeURIComponent(path)}`;
     return new Response(null, { status: 307, headers: { Location: target } });
   }
-  const page = PAGES[path as AdminPath];
+  const page = PAGES[path as keyof typeof PAGES];
   if (!page) return null;
+  // A new shop starts with the setup tour (once; it can be skipped).
+  if (path !== "/admin/setup" && (await shouldOfferSetup())) {
+    return new Response(null, { status: 307, headers: { Location: "/admin/setup" } });
+  }
   const view = await page();
+  const gaps = path === "/admin/setup" ? { printer: false, material: false } : await shopSetupGaps();
   return renderPage({
     pathname: path,
     title: view.title === "Admin" ? "Admin" : `${view.title} · Admin`,
@@ -90,9 +99,22 @@ export async function adminPage(_request: Request, pathname: string): Promise<Re
     </nav>
     <button type="button" class="btn-ghost btn-sm admin-signout" data-sign-out>${icon("logOut", "icon-sm", 1.8)}<span class="sm-inline">Sign out</span></button>
   </div>
+  ${setupBanner(gaps)}
   ${view.body}
 </div>`,
   });
+}
+
+/** What still stands between the shop and its first quote, with the way there. */
+function setupBanner(gaps: { printer: boolean; material: boolean }): SafeHtml | "" {
+  if (!gaps.printer && !gaps.material) return "";
+  return html`<p role="status" class="tile setup-banner mt-6"><span class="strong-650 accent">Not taking quotes yet.</span> ${
+    gaps.printer
+      ? "No printer is set up: pick yours from OrcaSlicer's list or upload your own preset in the "
+      : "No material is on sale: upload an OrcaSlicer filament preset for one (none are built in) in the "
+  }<a href="/admin/setup" class="underline">setup tour</a>${
+    gaps.printer ? ", or put it in the profiles folder." : ", then switch the material on under Filament."
+  }</p>`;
 }
 
 /** JSON inside <script type="application/json">: `<` is escaped so no string
@@ -277,7 +299,7 @@ async function filament(): Promise<AdminView> {
   const [pricing, stored, ready, slicerProfiles, helper] = await Promise.all([
     getPricing(),
     getStoredCatalogAvailability(),
-    getReadyCustomMaterials(),
+    getReadyMaterials(),
     getSlicerProfilesState(),
     getMaterialHelper(),
   ]);
@@ -296,7 +318,11 @@ ${editor("catalog", "Catalog · materials & colours", "manage")}
 ${editor("helper", "Material helper · “Help me choose”", helper.enabled ? `${liveNeeds} need${liveNeeds === 1 ? "" : "s"}` : "off")}
 ${editor("custom-materials", "Your own materials · ABS-CF, PC, PA…", slicerProfiles.busy ? "testing…" : "edit")}
 ${editor("rates", "Rates · prices & costs", "edit")}
-${advanced ? editor("slicer-profiles", "Slicer profiles · advanced mode", slicerProfiles.busy ? "testing…" : "edit") : ""}
+${editor(
+  "slicer-profiles",
+  advanced ? "Slicer profiles · your printer, processes & filaments" : "Slicer profiles · your filament presets",
+  slicerProfiles.busy ? "testing…" : "edit",
+)}
 ${adminData({
   catalog,
   sellPerGramPaise,
@@ -337,6 +363,7 @@ ${adminData({ prints, materialNames: stored.customMaterials })}`;
 // --------------------------------------------------------------- settings
 
 async function settings(): Promise<AdminView> {
+  const server = serverSettingsView();
   const [shipping, mail, tax, retention] = await Promise.all([
     getShippingConfig().then(toAdminView),
     getMailConfig().then(toMailAdminView),
@@ -345,13 +372,25 @@ async function settings(): Promise<AdminView> {
   ]);
   const body = html`${header(
     "Settings",
-    "Courier estimates on the quote page, where contact-form messages go, GST on quotations, how long uploads and old quotations are kept, and a backup of all your settings.",
+    "The shop's web address, reverse proxy and printer, courier estimates on the quote page, where contact-form messages go, GST on quotations, how long uploads and old quotations are kept, and a backup of all your settings.",
   )}
+${editor("server", "Server · web address, reverse proxy & printer", server.editable ? "edit" : "environment")}
 ${editor("shipping", "Shipping · courier estimates", shipping.live ? "on" : "off")}
 ${editor("mail", "Email · contact form", mail.live ? "on" : "off")}
 ${editor("tax", "GST · added to quotations", tax.enabled ? formatTaxRate(tax.rateBp) : "off")}
 ${editor("retention", "File clean-up · uploads & old quotations", "edit")}
 ${editor("backup", "Backup & restore · your settings", "file")}
-${adminData({ shipping, mail, tax, retention: { settings: retention.settings, saved: retention.saved } })}`;
+${adminData({ server, shipping, mail, tax, retention: { settings: retention.settings, saved: retention.saved } })}`;
   return { title: "Settings", script: "admin-settings", body };
+}
+
+// ------------------------------------------------------------------ setup
+
+/** The setup tour: the printer (from OrcaSlicer's list, or the owner's own
+ *  presets), the filaments, then the shop's details. ./client/admin-setup.ts. */
+async function setup(): Promise<AdminView> {
+  const [slicerProfiles, profile] = await Promise.all([getSlicerProfilesState(), getStoredSiteProfile().catch(() => null)]);
+  const body = html`<div class="setup-tour" data-setup></div>
+${adminData({ slicerProfiles, advanced: advancedProfilesEnabled(), profile, server: serverSettingsView() })}`;
+  return { title: "Set up your shop", script: "admin-setup", body };
 }

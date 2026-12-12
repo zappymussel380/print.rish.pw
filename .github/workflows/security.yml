@@ -69,22 +69,55 @@ jobs:
             "192.0.2.10;include bad.conf"
             $'192.0.2.10\nset_real_ip_from 0.0.0.0/0;'
           )
+          lib=docker/rootfs/usr/local/lib/print-farm
           for value in "${valid[@]}"; do
-            TRUSTED_PROXY_CIDR="$value" docker/proxy/05-validate-trusted-proxy.sh >/dev/null
+            TRUSTED_PROXY_CIDR="$value" "$lib/validate-trusted-proxy.sh" >/dev/null
           done
           for value in "${invalid[@]}"; do
-            if TRUSTED_PROXY_CIDR="$value" docker/proxy/05-validate-trusted-proxy.sh >/dev/null 2>&1; then
+            if TRUSTED_PROXY_CIDR="$value" "$lib/validate-trusted-proxy.sh" >/dev/null 2>&1; then
               echo "Proxy validator accepted an unsafe value" >&2
               exit 1
             fi
+            # The renderer must refuse it too, rather than render a config.
+            if TRUSTED_PROXY_CIDR="$value" "$lib/render-nginx.sh" docker/proxy/nginx.conf /tmp/site.conf >/dev/null 2>&1 \
+              && [ -n "$value" ]; then
+              echo "nginx renderer accepted an unsafe value" >&2
+              exit 1
+            fi
+          done
+          if REAL_IP_HEADER="X-Forwarded-For" "$lib/render-nginx.sh" docker/proxy/nginx.conf /tmp/site.conf >/dev/null 2>&1; then
+            echo "nginx renderer accepted an unsupported real-IP header" >&2
+            exit 1
+          fi
+          if DIRECT_ACCESS=yes TRUSTED_PROXY_CIDR=192.0.2.10 "$lib/render-nginx.sh" docker/proxy/nginx.conf /tmp/site.conf >/dev/null 2>&1; then
+            echo "nginx renderer accepted an invalid DIRECT_ACCESS" >&2
+            exit 1
+          fi
+          # The 403 gate is there exactly when a forwarder is set without DIRECT_ACCESS.
+          TRUSTED_PROXY_CIDR=192.0.2.10 "$lib/render-nginx.sh" docker/proxy/nginx.conf /tmp/site.conf
+          grep -q 'return 403' /tmp/site.conf
+          DIRECT_ACCESS=1 TRUSTED_PROXY_CIDR=192.0.2.10 "$lib/render-nginx.sh" docker/proxy/nginx.conf /tmp/site.conf
+          ! grep -q 'return 403' /tmp/site.conf
+          grep -q 'set_real_ip_from 192.0.2.10;' /tmp/site.conf
+          grep -qx '  0 1;' /tmp/site.conf
+
+          # Both trust modes render a configuration nginx accepts.
+          for mode in ":0" "192.0.2.10/32:0" "192.0.2.10:1"; do
+            TRUSTED_PROXY_CIDR="${mode%:*}" DIRECT_ACCESS="${mode##*:}" "$lib/render-nginx.sh" docker/proxy/nginx.conf /tmp/site.conf
+            chmod a+r /tmp/site.conf
+            docker run --rm -v /tmp/site.conf:/etc/nginx/conf.d/default.conf:ro \
+              nginx:alpine@sha256:54f2a904c251d5a34adf545a72d32515a15e08418dae0266e23be2e18c66fefa nginx -t
           done
 
-          docker run --rm --add-host api:127.0.0.1 \
-            -e TRUSTED_PROXY_CIDR=192.0.2.10/32 \
-            -v "$PWD/docker/proxy/05-validate-trusted-proxy.sh:/docker-entrypoint.d/05-validate-trusted-proxy.sh:ro" \
-            -v "$PWD/docker/proxy/nginx.conf:/etc/nginx/templates/default.conf.template:ro" \
-            nginx:alpine@sha256:54f2a904c251d5a34adf545a72d32515a15e08418dae0266e23be2e18c66fefa nginx -t
-
+      - name: Verify proxy request-body limits
+        # `nginx -t` cannot see this class of mistake: a route that accepts large
+        # bodies but was never granted an allowance is valid configuration that
+        # returns 413 for every real payload, with no application log to explain
+        # it because the request never reaches the app. That is how the showcase
+        # photo upload shipped broken.
+        env:
+          NGINX_IMAGE: nginx:alpine@sha256:54f2a904c251d5a34adf545a72d32515a15e08418dae0266e23be2e18c66fefa
+        run: docker/proxy/body-limits-test.sh
       - name: Verify proxy request-body limits
         # `nginx -t` cannot see this class of mistake: a route that accepts large
         # bodies but was never granted an allowance is valid configuration that
@@ -124,7 +157,7 @@ jobs:
           # rather than hardcoding it: it tracks the OpenCASCADE release, and
           # an unmatched glob would be passed through literally, creating a
           # dangling "libTK*.so" link and leaving the STEP leg broken while the
-          # job still went green. Mirrors docker/worker.Dockerfile.
+          # job still went green. Mirrors docker/Dockerfile.
           linked=0
           for f in /usr/lib/x86_64-linux-gnu/libTK*.so.*; do
             [ -e "$f" ] || continue
@@ -218,53 +251,22 @@ jobs:
   # builds a container image or executes one, and twice in one day that let a
   # deploy-breaking change through a fully green pipeline:
   #
-  #   * Next 16 (the former web app) type-checked a test directory that
-  #     imported ../../worker/src — present in the monorepo, absent from the
-  #     image's build context. `pnpm build` passed; `docker build` failed.
+  #   * Next 16 type-checked apps/web/test-integration, which imports
+  #     ../../worker/src — present in the monorepo, absent from the image's
+  #     build context. `pnpm build` passed; `docker build` failed.
   #   * Every production slice failed for nine hours because OrcaSlicer staged
   #     its 3MF export through a shared /tmp path owned by whichever uid ran it
-  #     first. Only the real worker image, running the real bundle and dropping
-  #     to the real slicer uid, takes that path at all.
+  #     first. Only the real image, running the real bundle and dropping to the
+  #     real slicer uid, takes that path at all.
   #
-  # So this job builds the actual images and runs the actual stack, then drives
-  # one real slice through the public API. `docker compose up` is what makes it
-  # meaningful: the worker image's CMD is `node dist/index.js`, so this is also
-  # the only check that ever executes the shipped bundle rather than Bun on the
-  # sources.
+  # So this job builds the actual image and runs it exactly as
+  # docker-compose.yml does (read-only root, dropped capabilities), then drives
+  # one real slice through the public API, a backup/restore and a restart
+  # (scripts/ci/image-smoke.sh).
   images:
-    name: Container images
+    name: Container image
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    env:
-      # docker-compose.yml pins `name: print`, so every compose command targets
-      # the production project regardless of directory. Harmless on a throwaway
-      # runner, but the teardown below ends in `down -v`, and these steps get
-      # copied to real machines when someone reproduces a CI failure by hand.
-      # Overriding the project name means that copy destroys nothing.
-      COMPOSE_PROJECT_NAME: print-ci
-      # Throwaway credentials for a stack that lives as long as this job.
-      #
-      # These MUST be set here rather than written to a .env file. Compose
-      # resolves ${VAR} from the process environment before it consults .env, and
-      # the workflow-level env block above already defines APP_ORIGIN,
-      # SESSION_SECRET and ADMIN_PASSWORD_HASH for every job — so a .env is
-      # silently outranked, and the stack comes up pointed at
-      # https://example.invalid. Job-level env outranks workflow-level, which is
-      # what makes these authoritative.
-      #
-      # Values taken from the environment are also used verbatim, so the bcrypt
-      # hash keeps its single '$' here. Only .env files need it doubled, which is
-      # the rule .env.example documents for deployments.
-      SESSION_SECRET: ci-session-secret-000000000000000000000000000000000000000000000000
-      ADMIN_PASSWORD_HASH: $2b$12$LQv3c1yqBWXv6LoYh5pCjOaFh5SwmP7j8WbWm5CDhP5Rw1G2uQ0eW
-      # The server requires an https APP_ORIGIN, while inside the compose
-      # network it is reached over plain http — hence the smoke test taking the
-      # address and the Origin header separately. Requests go straight to
-      # api:3001 because nginx trusts exactly one transport peer and the
-      # runner's bridge address is not knowable before the stack is up; the
-      # proxy's own guard is covered by the verify job's trust-guard step.
-      APP_ORIGIN: https://api:3001
-      TRUSTED_PROXY_CIDR: 127.0.0.1/32
+    timeout-minutes: 60
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -272,113 +274,95 @@ jobs:
           persist-credentials: false
 
       - name: Reclaim runner disk
-        # The worker image carries Ubuntu, OpenCASCADE and the OrcaSlicer
+        # The image carries Ubuntu, OpenCASCADE, Node, Bun and the OrcaSlicer
         # AppImage; the runner's preinstalled toolchains are the easiest few GB
         # to give back and none of them are used here.
         run: |
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
           df -h /
 
-      - name: Build images
-        # The image builds are where a monorepo-only module resolution shows up,
-        # and the worker build is where the Dockerfile's OpenCASCADE symlink
-        # assertion actually runs — a zero-match glob there is silent at runtime.
-        run: docker compose build api migrate worker
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - name: Apply migrations from the migrate image
-        run: docker compose run --rm migrate
+      - name: Build the image
+        # The build is where a monorepo-only module resolution shows up, and
+        # where the Dockerfile's OpenCASCADE symlink assertion actually runs —
+        # a zero-match glob there is silent at runtime. The layer cache it
+        # leaves is what the publish job pushes from.
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/Dockerfile
+          load: true
+          tags: print-farm:ci
+          build-args: |
+            VERSION=ci
+            REVISION=${{ github.sha }}
+          cache-from: type=gha,scope=print-farm
+          cache-to: type=gha,scope=print-farm,mode=max
 
-      - name: Start the stack
-        run: docker compose up -d api worker
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
 
-      - name: Wait for api and worker to report healthy
-        # The worker's healthcheck is its database heartbeat, so this also proves
-        # the shipped bundle booted and connected rather than merely started.
-        run: |
-          for _ in $(seq 1 60); do
-            unhealthy=0
-            for svc in api worker; do
-              state=$(docker inspect -f '{{.State.Health.Status}}' "$(docker compose ps -q "$svc")" 2>/dev/null || echo starting)
-              [ "$state" = "healthy" ] || unhealthy=1
-            done
-            if [ "$unhealthy" -eq 0 ]; then echo "api and worker healthy"; exit 0; fi
-            sleep 5
-          done
-          echo "stack did not become healthy" >&2
-          exit 1
+      - name: Boot it and slice a real model
+        # No STUB_SLICER: this is OrcaSlicer, in the image, under the slicer
+        # uid, reached only by enqueuing through the public API.
+        run: scripts/ci/image-smoke.sh print-farm:ci
 
-      - name: Serve the pages from the api image
-        run: |
-          set -euo pipefail
-          # Read the network off the running container rather than matching a
-          # name pattern: another compose project on the same host would match
-          # too, and the checks would then quietly run against the wrong stack.
-          net=$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' \
-            "$(docker compose ps -q api)" | tr ' ' '\n' | grep -m1 edge)
-          code=$(docker run --rm --network "$net" curlimages/curl:8.11.1 \
-            -s -o /dev/null -w '%{http_code}' "http://api:3001/api/health")
-          echo "$code  /api/health (api)"
-          [ "$code" = "200" ] || { echo "expected 200 from the API health" >&2; exit 1; }
-          admin_api=$(docker run --rm --network "$net" curlimages/curl:8.11.1 \
-            -s -o /dev/null -w '%{http_code}' "http://api:3001/api/admin/site")
-          echo "$admin_api  /api/admin/site (API admin gate)"
-          [ "$admin_api" = "401" ] || { echo "API admin gate did not refuse" >&2; exit 1; }
-          # Server-rendered by the Bun server, with the assets they link.
-          for path in / /contact /faq /materials /pricing /find-models /recent-prints /admin/login /quote/details /quote; do
-            page=$(docker run --rm --network "$net" curlimages/curl:8.11.1 -s -w '\n%{http_code}' "http://api:3001${path}")
-            code=$(printf '%s' "$page" | tail -n1)
-            echo "$code  $path (api)"
-            [ "$code" = "200" ] || { echo "expected 200 for $path" >&2; exit 1; }
-          done
-          for asset in $(printf '%s' "$page" | grep -o '/assets/[^"]*' | sort -u); do
-            code=$(docker run --rm --network "$net" curlimages/curl:8.11.1 \
-              -s -o /dev/null -w '%{http_code}' "http://api:3001${asset}")
-            echo "$code  $asset"
-            [ "$code" = "200" ] || { echo "expected 200 for $asset" >&2; exit 1; }
-          done
-          # The admin pages send a signed-out visitor to the sign-in page.
-          for path in /admin /admin/settings; do
-            admin=$(docker run --rm --network "$net" curlimages/curl:8.11.1 \
-              -s -o /dev/null -w '%{http_code} %{redirect_url}' "http://api:3001${path}")
-            echo "$admin  $path (admin gate)"
-            case "$admin" in
-              "307 "*/admin/login*) ;;
-              *) echo "admin gate did not redirect $path" >&2; exit 1 ;;
-            esac
-          done
-          code=$(docker run --rm --network "$net" curlimages/curl:8.11.1 \
-            -s -o /dev/null -w '%{http_code}' "http://api:3001/favicon.ico")
-          echo "$code  /favicon.ico (api)"
-          [ "$code" = "200" ] || { echo "expected 200 for /favicon.ico" >&2; exit 1; }
+  # Publishes only what every check above passed on: the same Dockerfile and
+  # build cache, pushed as :sha-<7 hex> (to pin or roll back to) and
+  # :latest.
+  publish:
+    name: Publish image
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [repository-scan, verify, images]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Slice a real model through the queue
-        # No STUB_SLICER: this is OrcaSlicer, in the worker image, under the
-        # slicer uid, reached only by enqueuing through the public API.
-        run: |
-          set -euo pipefail
-          net=$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' \
-            "$(docker compose ps -q api)" | tr ' ' '\n' | grep -m1 edge)
-          docker run --rm --network "$net" -v "$PWD:/workspace" -w /workspace \
-            oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 bun apps/server/scripts/stack-slice-smoke.mjs http://api:3001 https://api:3001
+      - name: Reclaim runner disk
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
 
-      - name: Assert Orca staged inside the job sandbox
-        # Regression guard for the 2026-08-11 outage: if this shared path exists,
-        # some run resolved TMPDIR to the default temp dir and the next slice
-        # under a different uid would fail at 97%.
-        run: |
-          if docker compose exec -T worker sh -c 'ls -d /tmp/orcaslicer_model' 2>/dev/null; then
-            echo "Orca used the SHARED /tmp/orcaslicer_model; TMPDIR is not per-run" >&2
-            exit 1
-          fi
-          echo "shared /tmp/orcaslicer_model absent, as expected"
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - name: Dump stack logs
-        if: failure()
-        run: docker compose logs --no-color --tail 200
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Tear the stack down
-        if: always()
-        run: docker compose down -v --remove-orphans
+      - name: Image name and tags
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=sha,prefix=sha-,format=short
+            type=raw,value=latest
+
+      - name: Build and push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/Dockerfile
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ github.sha }}
+            REVISION=${{ github.sha }}
+          cache-from: type=gha,scope=print-farm
 
   codeql:
     if: github.event_name != 'pull_request'

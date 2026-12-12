@@ -121,6 +121,14 @@ export async function insertProfile(
   });
 }
 
+/** A live, test-sliced preset of the owner's in each of `slots` — what a
+ *  shop needs before it sells those materials (none are built in). */
+export async function insertLiveFilaments(slots: readonly string[]): Promise<void> {
+  for (const slot of slots) {
+    await insertProfile({ slot, status: "ACTIVE", raw: {}, meta: { presetName: `Shop ${slot}` }, presetName: `Shop ${slot}` });
+  }
+}
+
 /** The most recently written setting, as `{ key, value }`. Defaults to `any` so
  *  assertions can reach into the stored document without a cast per test. */
 export async function lastSavedSetting<T = any>(): Promise<{ key: string; value: T }> {

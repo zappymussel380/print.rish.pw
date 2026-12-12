@@ -98,11 +98,16 @@ describe("switching one of them on (Catalog)", () => {
 });
 
 describe("what customers get", () => {
-  it("never offers one of the shop's own materials without a live profile, whatever is stored", async () => {
-    await seed({ materials: { PLA: true, OTHER_1: true, OTHER_2: true }, customMaterials: { OTHER_1: { name: "PC" }, OTHER_2: { name: "PA-CF" } } });
+  it("never offers a material without a live preset of the owner's, whatever is stored", async () => {
+    await seed({
+      materials: { PLA: true, PETG: true, OTHER_1: true, OTHER_2: true },
+      customMaterials: { OTHER_1: { name: "PC" }, OTHER_2: { name: "PA-CF" } },
+    });
     await liveSlot("filament:OTHER_2");
+    await liveSlot("filament:PLA");
     const offered = await getCatalogAvailability();
-    expect(offered.materials).toMatchObject({ PLA: true, OTHER_1: false, OTHER_2: true });
+    // No built-in presets: PETG is switched on but has none, so it isn't sold.
+    expect(offered.materials).toMatchObject({ PLA: true, PETG: false, OTHER_1: false, OTHER_2: true });
   });
 });
 

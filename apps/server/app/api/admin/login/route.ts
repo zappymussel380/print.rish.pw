@@ -1,5 +1,5 @@
 import { guardMutation, jsonError, readJsonBody } from "@/lib/api-util";
-import { env } from "@/lib/env";
+import { adminPasswordHash } from "@/lib/admin-auth";
 import { verifyPassword } from "@/lib/password";
 import {
   RATE_LIMITS,
@@ -27,6 +27,9 @@ export async function POST(request: Request) {
   ) {
     return jsonError(422, "MISSING_PASSWORD", "Enter the admin password");
   }
+
+  const hash = await adminPasswordHash();
+  if (!hash) return jsonError(409, "SETUP_REQUIRED", "This shop has no admin password yet — create one with the setup code.");
 
   // Per-IP fairness depends on correct proxy attribution. This constant-key
   // bucket independently caps guesses against the one administrator account,
@@ -56,7 +59,7 @@ export async function POST(request: Request) {
   // across replicas so a distributed source cannot run many hashes in parallel.
   const ok = await withLock(
     "admin-password-verify",
-    () => verifyPassword(password, env.adminPasswordHash),
+    () => verifyPassword(password, hash),
     { leaseMs: 5_000, waitMs: 1_000 },
   );
   if (ok === null) {

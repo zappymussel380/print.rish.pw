@@ -1,0 +1,4 @@
+[test]
+# A configured printer (the worker's hand-written test set): without one the
+# shop takes no quotes and every customer route answers SHOP_NOT_READY.
+preload = ["./test-env.ts"]

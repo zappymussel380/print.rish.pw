@@ -3,7 +3,7 @@ import type { ModelFormat } from "./filename";
 
 /** Bump whenever OrcaSlicer or a machine/process/filament profile changes in a
  * way that can affect toolpaths. Old rows remain harmless cache misses. */
-export const SLICE_PIPELINE_VERSION = "orca-2.5.1-v6";
+export const SLICE_PIPELINE_VERSION = "orca-2.5.3-v1";
 
 /**
  * Canonical cache key for a slice-settings combination.

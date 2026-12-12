@@ -17,11 +17,11 @@ const apiUtil = vi.hoisted(() => ({
   jsonError: (status: number, code: string, message: string) => Response.json({ error: { code, message } }, { status }),
   readJsonBody: vi.fn(),
 }));
-const profiles = vi.hoisted(() => ({ queueProfileUpload: vi.fn(), advanced: false }));
+const profiles = vi.hoisted(() => ({ queueProfileUpload: vi.fn(), advanced: false, folder: new Set<string>() }));
 
 vi.mock("@/lib/api-util", async () => ({ ...__actual[0], ...(await (() => apiUtil)()) }));
 vi.mock("@/lib/security", async () => ({ ...__actual[1], ...(await (() => ({ assertSameOrigin: () => true }))()) }));
-vi.mock("@/lib/slicer-profiles", async () => ({ ...__actual[2], ...(await (() => ({ queueProfileUpload: profiles.queueProfileUpload }))()) }));
+vi.mock("@/lib/slicer-profiles", async () => ({ ...__actual[2], ...(await (() => ({ queueProfileUpload: profiles.queueProfileUpload, folderManagedSlots: async () => profiles.folder }))()) }));
 vi.mock("@/lib/printer", async () => ({ ...__actual[3], ...(await (() => ({ advancedProfilesEnabled: () => profiles.advanced }))()) }));
 
 const route = await import("@/app/api/admin/backup/route");
@@ -83,7 +83,7 @@ describe("download", () => {
   it("has every saved setting and the live presets, never a password or key", async () => {
     await seedShop();
     const res = await route.GET();
-    expect(res.headers.get("content-disposition")).toMatch(/^attachment; filename="print-rish-pw-settings-\d{4}-\d{2}-\d{2}\.json"$/);
+    expect(res.headers.get("content-disposition")).toMatch(/^attachment; filename="print-shop-settings-\d{4}-\d{2}-\d{2}\.json"$/);
     expect(res.headers.get("cache-control")).toBe("no-store");
     const backup = await res.json();
     expect(backup).toMatchObject({ format: "print-shop-settings", version: 1 });
@@ -185,6 +185,7 @@ describe("restore", () => {
     run(sql`DELETE FROM "AppSetting"`);
     vi.stubEnv("SHIPROCKET_EMAIL", "env@shop.test");
     vi.stubEnv("SHIPROCKET_PASSWORD", "env-pw");
+    vi.stubEnv("SHIPROCKET_PICKUP_PINCODE", "560001");
 
     const { json } = await restore({ ...backup, presets: [] });
     expect(((await getSetting("shipping")) !== null)).toBe(false);
@@ -224,5 +225,12 @@ describe("restore", () => {
     profiles.advanced = true;
     const advanced = await restore({ ...backup, sections: {}, presets: [processPreset] });
     expect(advanced.json.presetsQueued).toBe(1);
+
+    // Unless the profiles folder on this server fills that slot: it stays the source.
+    profiles.folder = new Set(["process:200"]);
+    const fromFolder = await restore({ ...backup, sections: {}, presets: [processPreset] });
+    expect(fromFolder.json.presetsQueued).toBe(0);
+    expect(fromFolder.json.skipped).toEqual([{ what: 'Preset "Fast 0.2"', why: "this slot comes from the profiles folder on the server" }]);
+    profiles.folder = new Set();
   });
 });

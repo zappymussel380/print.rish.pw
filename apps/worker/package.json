@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "bun build src/index.ts src/parse-child.ts src/profile-gen.ts --target=node --outdir=dist --sourcemap=linked",
+    "build": "bun build src/index.ts src/parse-child.ts src/profile-gen.ts src/read-settings.ts --target=node --outdir=dist --sourcemap=linked",
     "dev": "bun --watch src/index.ts",
     "start": "bun src/index.ts",
     "start:prod": "node dist/index.js",
