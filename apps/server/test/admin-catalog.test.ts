@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "bun:test";
 import { vi } from "@print/shared/test-vi";
-import { lastSavedSetting, settingKeys, useTestDatabase } from "@print/db/testing";
+import { FILAMENT_SLOTS } from "@print/shared";
+import { lastSavedSetting, settingKeys, useTestDatabase, insertLiveFilaments } from "@print/db/testing";
 const __actual = [
   { ...(await import("@/lib/api-util")) } as typeof import("@/lib/api-util"),
   { ...(await import("@/lib/security")) } as typeof import("@/lib/security"),
@@ -20,8 +21,10 @@ const { PUT } = await import("@/app/api/admin/catalog/route");
 
 const fakeReq = () => ({}) as unknown as Request;
 
-beforeEach(() => {
+beforeEach(async () => {
   useTestDatabase();
+  // A shop on sale: every material has the owner's live preset.
+  await insertLiveFilaments(FILAMENT_SLOTS);
   apiUtil.requireAdminApi.mockReset().mockResolvedValue(null);
   apiUtil.readJsonBody.mockReset();
 });

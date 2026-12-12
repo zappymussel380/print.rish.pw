@@ -16,9 +16,10 @@ const hostname = process.env.API_HOST ?? (process.env.NODE_ENV === "production" 
 const server = Bun.serve({
   port,
   hostname,
-  // Model uploads are capped at 300 MiB by the route; leave room for multipart
-  // framing. Every other route enforces its own, much smaller, byte ceiling.
-  maxRequestBodySize: 302 * 1024 * 1024,
+  // The largest body is a backup restore (10 GiB, streamed to disk by its
+  // route). Every other route enforces its own, much smaller, byte ceiling,
+  // and nginx in front allows each only its own.
+  maxRequestBodySize: 10 * 1024 ** 3 + 1024 * 1024,
   // Seconds a connection may sit with no bytes moving. Slow uploads keep
   // sending, so this only reaps stalled clients; the route's own 10-minute
   // absolute deadline still applies.

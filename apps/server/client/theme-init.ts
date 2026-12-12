@@ -2,7 +2,7 @@
 // override, CSS follows the browser's preferred colour scheme. Loaded as a
 // classic blocking script in <head>, so it runs before the body renders.
 try {
-  const saved = localStorage.getItem("rish-theme");
+  const saved = localStorage.getItem("print-farm-theme");
   const root = document.documentElement;
   if (saved === "light" || saved === "dark") root.setAttribute("data-theme", saved);
   else root.removeAttribute("data-theme");

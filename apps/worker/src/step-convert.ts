@@ -62,7 +62,7 @@ function runConverter(
     const child = spawn(bin, ["-b", "-f", scriptPath], {
       cwd: scratchDir,
       // DRAW insists on writing caches under HOME; keep everything in scratch.
-      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: scratchDir, LC_ALL: "C" },
+      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: scratchDir, LC_ALL: "C", ...(process.env.TZ ? { TZ: process.env.TZ } : {}) },
       stdio: ["ignore", "pipe", "pipe"],
     });
 

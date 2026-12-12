@@ -4,6 +4,7 @@ import {
   PROFILE_SLOTS,
   filamentPresetFacts,
   isProfileSlot,
+  printerReady,
   materialName,
   slicerProfileJobId,
   slotInScope,
@@ -27,6 +28,8 @@ export interface SlicerProfileSlotState {
   /** The live upload, or null while the slot uses the installed preset. */
   live: ({ presetName: string; originalName: string; testGrams: number | null; checkedAt: string | null } & PresetFacts) | null;
   testing: boolean;
+  /** The profiles folder fills this slot: it takes no uploads here. */
+  fromFolder: boolean;
   /** For a filament slot, what the upload being tested was made with — the
    *  owner's latest choice, shown ahead of what is still live. */
   pending: PresetFacts | null;
@@ -43,6 +46,8 @@ export interface PresetFacts {
 
 export interface SlicerProfileUploadState {
   batchId: string;
+  /** "folder" for presets the profiles folder brought in at startup. */
+  source: "upload" | "folder";
   originalName: string;
   createdAt: string;
   status: "testing" | "failed" | "live" | "replaced";
@@ -51,7 +56,14 @@ export interface SlicerProfileUploadState {
 }
 
 export interface SlicerProfilesState {
-  printer: { name: string; machine: string; bedMm: [number, number, number]; nozzleMm: number };
+  printer: {
+    name: string;
+    machine: string;
+    bedMm: [number, number, number];
+    nozzleMm: number;
+    /** A real printer to quote with — not the generic stand-in (printerReady). */
+    ready: boolean;
+  };
   slots: SlicerProfileSlotState[];
   uploads: SlicerProfileUploadState[];
   busy: boolean;
@@ -72,8 +84,8 @@ export async function getSlicerProfilesState(): Promise<SlicerProfilesState> {
   const [printer, { customMaterials }, rows] = await Promise.all([
     getPrinterProfile(),
     getStoredCatalogAvailability(),
-    all<Omit<SlicerProfileUpload, "raw" | "flattened" | "meta">>(
-      sql`SELECT "id", "batchId", "slot", "originalName", "presetName", "status", "error", "testGrams", "createdAt", "checkedAt"
+    all<Omit<SlicerProfileUpload, "raw" | "flattened" | "meta" | "sourceKey">>(
+      sql`SELECT "id", "batchId", "slot", "originalName", "presetName", "status", "error", "testGrams", "createdAt", "checkedAt", "source"
           FROM "SlicerProfileUpload" WHERE "status" != 'RETIRED' ORDER BY "createdAt" DESC LIMIT 200`,
     ),
   ]);
@@ -91,10 +103,11 @@ export async function getSlicerProfilesState(): Promise<SlicerProfilesState> {
   const facts = new Map(factRows.map((r) => [r.id, filamentPresetFacts(r.raw, r.flattened)]));
   // Retired rows only matter for describing recent uploads that were replaced.
   const batchIds = [...new Set(rows.map((r) => r.batchId))].slice(0, RECENT_BATCHES);
-  const batchRows = all<Pick<SlicerProfileUpload, "batchId" | "slot" | "originalName" | "presetName" | "status" | "error" | "createdAt">>(
-    sql`SELECT "batchId", "slot", "originalName", "presetName", "status", "error", "createdAt"
+  const batchRows = all<Pick<SlicerProfileUpload, "batchId" | "slot" | "originalName" | "presetName" | "status" | "error" | "createdAt" | "source">>(
+    sql`SELECT "batchId", "slot", "originalName", "presetName", "status", "error", "createdAt", "source"
         FROM "SlicerProfileUpload" WHERE "batchId" IN ${sql.in(batchIds)} ORDER BY "createdAt" ASC`,
   );
+  const folderSlots = slotsFromFolder(rows);
 
   const slots = PROFILE_SLOTS.filter((slot) => slotInScope(slot, advanced)).map((slot): SlicerProfileSlotState => {
     const live = rows.find((r) => r.slot === slot && r.status === "ACTIVE");
@@ -116,6 +129,7 @@ export async function getSlicerProfilesState(): Promise<SlicerProfilesState> {
           }
         : null,
       testing: inTest !== undefined,
+      fromFolder: folderSlots.has(slot),
       pending: inTest ? (facts.get(inTest.id) ?? {}) : null,
     };
   });
@@ -134,6 +148,7 @@ export async function getSlicerProfilesState(): Promise<SlicerProfilesState> {
             : "replaced";
     return {
       batchId,
+      source: first.source === "folder" ? "folder" : "upload",
       originalName: first.originalName,
       createdAt: first.createdAt.toISOString(),
       status,
@@ -148,11 +163,36 @@ export async function getSlicerProfilesState(): Promise<SlicerProfilesState> {
   });
 
   return {
-    printer: { name: getPrinterSpec().name, machine: printer.machine, bedMm: printer.bedMm, nozzleMm: printer.nozzleMm },
+    printer: {
+      name: getPrinterSpec().name,
+      machine: printer.machine,
+      bedMm: printer.bedMm,
+      nozzleMm: printer.nozzleMm,
+      ready: printerReady(printer),
+    },
     slots,
     uploads,
     busy: uploads.some((u) => u.status === "testing"),
   };
+}
+
+/** Slots the profiles folder fills: live from it, or being tested from it. */
+function slotsFromFolder(rows: readonly { slot: string | null; status: string; source: string }[]): Set<string> {
+  return new Set(
+    rows.flatMap((r) =>
+      r.source === "folder" && r.slot && ["ACTIVE", "PENDING", "TESTING"].includes(r.status) ? [r.slot] : [],
+    ),
+  );
+}
+
+/** The slots the profiles folder fills right now. Uploads to them are refused:
+ *  the folder is the source of truth for what it holds. */
+export async function folderManagedSlots(): Promise<Set<string>> {
+  const rows = all<Pick<SlicerProfileUpload, "slot" | "status" | "source">>(
+    sql`SELECT "slot", "status", "source" FROM "SlicerProfileUpload"
+        WHERE "source" = 'folder' AND "status" IN ('ACTIVE', 'PENDING', 'TESTING')`,
+  );
+  return slotsFromFolder(rows);
 }
 
 /** Store an upload as one batch and queue its test slice. */

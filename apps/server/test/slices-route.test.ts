@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it } from "bun:test";
 import { vi } from "@print/shared/test-vi";
+import { FILAMENT_SLOTS } from "@print/shared";
 import { findSlice, json, putSetting, run, sql, type SliceResult } from "@print/db";
-import { insertModel, insertSlice, useTestDatabase } from "@print/db/testing";
+import { insertModel, insertSlice, useTestDatabase, insertLiveFilaments } from "@print/db/testing";
 const __actual = [
   { ...(await import("@print/db")) } as typeof import("@print/db"),
   { ...(await import("@/lib/api-util")) } as typeof import("@/lib/api-util"),
@@ -103,6 +104,8 @@ const plaRequest = () =>
 beforeEach(async () => {
   vi.clearAllMocks();
   useTestDatabase();
+  // A shop on sale: every material has the owner's live preset.
+  await insertLiveFilaments(FILAMENT_SLOTS);
   const actual = __actual[0];
   mocks.findSlice.mockImplementation(actual.findSlice);
   mocks.findSliceByKey.mockImplementation(actual.findSliceByKey);

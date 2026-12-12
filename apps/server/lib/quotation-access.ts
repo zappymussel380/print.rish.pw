@@ -1,5 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { cookies, setResponseCookie } from "../server/context";
+import { isSecureRequest } from "@print/shared";
+import { cookies, headers, setResponseCookie } from "../server/context";
 import { env } from "./env";
 
 const HASH_PREFIX = "sha256:";
@@ -48,17 +49,25 @@ export function quotationAccessMatches(
   return syntacticallyValid && storedValid && expiresAt.getTime() > now.getTime() && equal;
 }
 
-/** Cookie holding a quotation's access capability (also read by the quotation page). */
-export function quotationAccessCookieName(number: string): string {
-  const safeNumber = number.replace(/[^A-Za-z0-9_-]/g, "_");
-  return `${env.appOrigin.startsWith("https://") ? "__Host-" : ""}quotation_${safeNumber}`;
+/** HTTPS-ness of a request (see isSecureRequest): the cookie is Secure and
+ * __Host- prefixed only on an HTTPS visit. */
+function secureFor(requestHeaders: Headers): boolean {
+  return isSecureRequest(env.appOrigin, requestHeaders.get("x-direct-visit"));
 }
 
-function cookieOptions(expiresAt: Date) {
+/** Cookie holding a quotation's access capability (also read by the quotation
+ *  page). `secure` defaults to APP_ORIGIN's scheme (a request without the
+ *  direct-visit mark). */
+export function quotationAccessCookieName(number: string, secure = isSecureRequest(env.appOrigin, null)): string {
+  const safeNumber = number.replace(/[^A-Za-z0-9_-]/g, "_");
+  return `${secure ? "__Host-" : ""}quotation_${safeNumber}`;
+}
+
+function cookieOptions(expiresAt: Date, secure: boolean) {
   return {
     httpOnly: true,
     sameSite: "strict" as const,
-    secure: env.appOrigin.startsWith("https://"),
+    secure,
     path: "/",
     expires: expiresAt,
     priority: "high" as const,
@@ -66,14 +75,16 @@ function cookieOptions(expiresAt: Date) {
 }
 
 export function setQuotationAccessCookie(
+  request: Request,
   response: Response,
   number: string,
   token: string,
   expiresAt: Date,
 ): void {
-  setResponseCookie(response, quotationAccessCookieName(number), token, cookieOptions(expiresAt));
+  const secure = secureFor(request.headers);
+  setResponseCookie(response, quotationAccessCookieName(number, secure), token, cookieOptions(expiresAt, secure));
 }
 
 export async function getQuotationAccessCookie(number: string): Promise<string> {
-  return (await cookies()).get(quotationAccessCookieName(number))?.value ?? "";
+  return (await cookies()).get(quotationAccessCookieName(number, secureFor(await headers())))?.value ?? "";
 }

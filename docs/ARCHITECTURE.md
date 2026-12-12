@@ -2,10 +2,10 @@
 
 ## Overview
 
-Three long-running application containers and one short-lived migration task
-share a pnpm workspace:
+One container (`docker/Dockerfile`) runs every process under the s6-overlay
+supervisor, behind its own nginx on port 7654. They share a pnpm workspace:
 
-- **api** (`apps/server`) — a Bun HTTP server (`Bun.serve`) for every `/api`
+- **web** (`apps/server`) — a Bun HTTP server (`Bun.serve`) for every `/api`
   route and every page. Route handlers live in
   `app/api/**/route.ts` and take a web-standard `Request`; `server/router.ts`
   matches them, gates `/api/admin`, and adds the security headers. It is the
@@ -35,9 +35,13 @@ share a pnpm workspace:
   OrcaSlicer, render thumbnails, and perform the daily retention sweep. It has
   no network. Bun builds it into self-contained bundles that run on Node 24,
   whose V8 heap ceiling bounds the untrusted parse child.
-- **migrate** (one-shot target from the server Dockerfile) — applies the
-  numbered SQLite migrations, then exits; the other services start only after
-  it succeeds.
+- **migrate** (s6 one-shot) — snapshots the database when the image version
+  changed, applies the numbered SQLite migrations and prints the first-run
+  setup code; the web and worker start only after it succeeds.
+- **nginx** — the only listener outside the container (:7654); per-route body
+  limits and the trusted reverse proxy (admin → Settings → Server).
+- **settings** — watches `data/config/settings.json` and applies a change
+  (printer profiles, nginx, restarts of web and worker).
 
 They share three workspace packages:
 
@@ -48,30 +52,24 @@ They share three workspace packages:
 - **`@print/geometry`** — a dependency-light parser for STL/3MF/OBJ/AMF that
   returns a triangle soup, bounding box and volume (no three.js in Node).
 
-There are no backing services. All state is one SQLite file (WAL) on the `db`
-volume shared by api and worker: business tables, the ingest/slice/profile/
-maintenance job queue, slice-cache coordination, rate limits, locks, and the
-worker heartbeat. See [DATABASE.md](DATABASE.md).
+There are no backing services. All state is one SQLite file (WAL) in
+`/data/db`, shared by web and worker: business tables, the ingest/slice/
+profile/maintenance job queue, slice-cache coordination, rate limits, locks, and
+the worker heartbeat. See [DATABASE.md](DATABASE.md).
 
 ```
-          ┌────────── VPS host nginx (print.rish.pw, TLS) ──────────┐
-          │                    │ Tailscale
-          ▼                    ▼
-     ┌─────────┐  8080   ┌──────────┐        ┌────────────────────┐
-     │  proxy  │────────▶│   api    │        │       worker       │
-     │ (nginx) │  all    │  (Bun)   │        │ (no network; Orca  │
-     └─────────┘         └──────────┘        │  under private uid)│
-                                             └────────────────────┘
-                           │      │                  │      │
-                           │      │   db volume    │      │
-                           │      └──▶ print.sqlite ◀─────┘      │
-                           │          (tables, jobs, kv)         │
-                           └──────── uploads / pdfs volumes ◀────┘
+   your reverse proxy (TLS) ──▶ :7654 ┌──────────── print-farm container ────────────┐
+                                      │  nginx ──▶ web (Bun, 127.0.0.1:3001)          │
+                                      │              │                                │
+                                      │   /data/db/print.sqlite ◀── worker (Node)     │
+                                      │   (tables, jobs, kv)          │ OrcaSlicer    │
+                                      │   /data/uploads, /data/pdfs   │ under private │
+                                      │                               │ uids          │
+                                      └───────────────────────────────────────────────┘
 ```
 
-Only the **proxy** publishes a port. The VPS host nginx terminates TLS for
-`print.rish.pw` and proxies to the compose proxy over Tailscale — see
-[DEPLOYMENT.md](DEPLOYMENT.md).
+Only nginx listens outside the container. TLS terminates at the reverse proxy
+in front of it — see [DEPLOYMENT.md](DEPLOYMENT.md).
 
 ## Request flows
 

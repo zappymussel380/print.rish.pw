@@ -4,6 +4,7 @@ import { strToU8, zipSync } from "fflate";
 import { ProfileUploadRejected, parseProfileUpload } from "@/lib/slicer-profile-upload";
 import { all, sql, type SlicerProfileUpload } from "@print/db";
 import { insertProfile, useTestDatabase } from "@print/db/testing";
+import { MATERIAL_IDS } from "@print/shared";
 const __actual = [
   { ...(await import("@/lib/queue")) } as typeof import("@/lib/queue"),
   { ...(await import("@/lib/api-util")) } as typeof import("@/lib/api-util"),
@@ -105,16 +106,16 @@ describe("/api/admin/slicer-profiles", () => {
     expect(await uploads()).toEqual([]);
   });
 
-  it("outside advanced mode, takes presets only for the shop's own materials", async () => {
+  it("outside advanced mode, takes filament presets for every material and nothing for the printer", async () => {
     vi.stubEnv("ADVANCED_PROFILES", "");
     const state = await (await GET()).json();
-    expect(state.slots.map((s: { slot: string }) => s.slot)).toEqual(["filament:OTHER_1", "filament:OTHER_2", "filament:OTHER_3", "filament:OTHER_4"]);
-    for (const slot of ["filament:PLA", "machine", "process:200"]) {
+    expect(state.slots.map((s: { slot: string }) => s.slot)).toEqual(MATERIAL_IDS.map((m) => `filament:${m}`));
+    for (const slot of ["machine", "process:200"]) {
       expect((await POST(req(`?slot=${slot}`))).status, slot).toBe(403);
     }
     // A bundle (no slot) is a whole printer.
     expect((await POST(req(""))).status).toBe(403);
-    expect((await DELETE(req("?slot=filament:PLA"))).status).toBe(403);
+    expect((await DELETE(req("?slot=machine"))).status).toBe(403);
     expect(await uploads()).toEqual([]);
 
     const res = await POST(req("?slot=filament:OTHER_1&name=abs-cf.json"));
@@ -175,6 +176,32 @@ describe("/api/admin/slicer-profiles", () => {
     expect(JSON.stringify(state)).not.toContain("filament_density");
   });
 
+  it("takes no uploads, and no switch back, for a slot the profiles folder fills", async () => {
+    await insertProfile({ id: "f", slot: "filament:PLA", status: "ACTIVE", raw: myPla, source: "folder", sourceKey: "filament/pla.json#x#My PLA" });
+    const before = await uploads();
+    apiUtil.readBinaryBody.mockResolvedValue({ ok: true, value: json(myPla) });
+    const res = await POST(req("?slot=filament:PLA&name=my-pla.json"));
+    expect(res.status).toBe(409);
+    expect((await res.json()).error.message).toMatch(/profiles folder/);
+    expect((await DELETE(req("?slot=filament:PLA"))).status).toBe(409);
+    expect(await uploads()).toEqual(before);
+    // Other slots are as before.
+    apiUtil.readBinaryBody.mockResolvedValue({ ok: true, value: json({ ...myPla, name: "My PETG", filament_type: ["PETG"] }) });
+    expect((await POST(req("?slot=filament:PETG&name=petg.json"))).status).not.toBe(409);
+  });
+
+  it("marks the slots the profiles folder fills, and its batches", async () => {
+    vi.stubEnv("ADVANCED_PROFILES", "1");
+    await insertProfile({
+      batchId: "b", slot: "process:200", originalName: "profiles/process/fine.json", presetName: "Fine", status: "ACTIVE",
+      testGrams: 3, checkedAt: new Date(), raw: { name: "Fine" }, meta: { presetName: "Fine" }, source: "folder", sourceKey: "k",
+    });
+    const state = await (await GET()).json();
+    const rows = state.slots.filter((s: { fromFolder: boolean }) => s.fromFolder);
+    expect(rows.map((s: { slot: string }) => s.slot)).toEqual(["process:200"]);
+    expect(state.uploads[0].source).toBe("folder");
+  });
+
   it("puts a slot back on the installed preset", async () => {
     await insertProfile({ slot: "process:160", status: "ACTIVE", raw: {} });
     await insertProfile({ slot: "process:200", status: "ACTIVE", raw: {} });
@@ -193,12 +220,12 @@ describe("getPrinterProfile", () => {
     useTestDatabase();
   });
 
-  it("is the installed printer, untouched, until one of the shop's own materials has a profile (print.rish.pw)", async () => {
+  it("is the installed printer, untouched, until a filament preset is live", async () => {
     vi.stubEnv("ADVANCED_PROFILES", "");
     expect(await getPrinterProfile()).toEqual(getPrinterSpec());
-    // Only the shop's own materials' slots count: a live stock-material preset
+    // Only filament slots count without advanced mode: a live printer preset
     // from an earlier advanced-mode setup changes nothing.
-    await insertProfile({ slot: "filament:PLA", status: "ACTIVE", raw: {}, meta: { presetName: "Old PLA", plate: "Cool Plate" } });
+    await insertProfile({ slot: "machine", status: "ACTIVE", raw: {}, meta: { presetName: "Old printer", bedMm: [100, 100, 100], nozzleMm: 0.4 } });
     expect(await getPrinterProfile()).toEqual(getPrinterSpec());
   });
 
@@ -207,7 +234,7 @@ describe("getPrinterProfile", () => {
     await insertProfile({ slot: "filament:OTHER_1", status: "ACTIVE", raw: {}, meta: { presetName: "PC (from Generic PC)", plate: "Textured PEI Plate" } });
     await insertProfile({ slot: "machine", status: "ACTIVE", raw: {}, meta: { presetName: "Leftover", bedMm: [100, 100, 100] } });
     const spec = await getPrinterProfile();
-    expect(spec.id).toMatch(/^bbl-a1-r[0-9a-z]{11}$/);
+    expect(spec.id).toMatch(new RegExp(`^${getPrinterSpec().id}-r[0-9a-z]{11}$`));
     expect(spec.filamentPresets?.OTHER_1).toBe("PC (from Generic PC)");
     expect(spec.bedMm).toEqual(getPrinterSpec().bedMm);
   });
@@ -216,7 +243,7 @@ describe("getPrinterProfile", () => {
     vi.stubEnv("ADVANCED_PROFILES", "1");
     await insertProfile({ slot: "filament:PLA", status: "ACTIVE", raw: {}, meta: { presetName: "My PLA", plate: "Cool Plate" } });
     const spec = await getPrinterProfile();
-    expect(spec.id).toMatch(/^bbl-a1-r[0-9a-z]{11}$/);
+    expect(spec.id).toMatch(new RegExp(`^${getPrinterSpec().id}-r[0-9a-z]{11}$`));
     expect(spec.plates.PLA).toBe("Cool Plate");
   });
 });

@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { vi } from "@print/shared/test-vi";
-import { useTestDatabase } from "@print/db/testing";
+import { FILAMENT_SLOTS } from "@print/shared";
+import { useTestDatabase, insertLiveFilaments } from "@print/db/testing";
 const __actual = [
   { ...(await import("@/lib/env")) } as typeof import("@/lib/env"),
   { ...(await import("@/lib/security")) } as typeof import("@/lib/security"),
@@ -96,6 +97,8 @@ beforeEach(async () => {
   mocks.state.dir = await mkdtemp(join(tmpdir(), "print-upload-test-"));
   await mkdir(join(mocks.state.dir, "tmp"), { recursive: true });
   useTestDatabase();
+  // A shop on sale: every material has the owner's live preset.
+  await insertLiveFilaments(FILAMENT_SLOTS);
   mocks.reserveStorageBytes.mockResolvedValue("1234:22222222-2222-4222-8222-222222222222");
   mocks.releaseStorageReservation.mockResolvedValue(undefined);
   mocks.reserveIngestAdmission.mockResolvedValue({ position: 0 });

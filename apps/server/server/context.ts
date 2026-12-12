@@ -17,6 +17,7 @@ export interface CookieOptions {
 }
 
 interface RequestContext {
+  headers: Headers;
   cookies: Map<string, string>;
   setCookies: string[];
 }
@@ -62,7 +63,11 @@ export async function withRequestContext<T>(
   request: Request,
   fn: () => Promise<T>,
 ): Promise<{ result: T; setCookies: string[] }> {
-  const context: RequestContext = { cookies: parseCookieHeader(request.headers.get("cookie")), setCookies: [] };
+  const context: RequestContext = {
+    headers: request.headers,
+    cookies: parseCookieHeader(request.headers.get("cookie")),
+    setCookies: [],
+  };
   const result = await storage.run(context, fn);
   return { result, setCookies: context.setCookies };
 }
@@ -93,6 +98,13 @@ export async function cookies(): Promise<CookieStore> {
       context.setCookies.push(serializeCookie(name, "", { path: "/", maxAge: 0, expires: new Date(0), secure }));
     },
   };
+}
+
+/** The current request's headers (read-only). */
+export async function headers(): Promise<Headers> {
+  const context = storage.getStore();
+  if (!context) throw new Error("headers() called outside an API request");
+  return context.headers;
 }
 
 /** Attach a cookie directly to a response (replacement for NextResponse#cookies.set). */

@@ -1,0 +1,104 @@
+#!/bin/bash
+# print-farm — maintenance commands inside the container.
+#
+#   docker exec <container> print-farm <command>
+#
+#   health                     exit 0 when the web, nginx and the worker are up
+#   admin-password             set a new admin password (prompted, or read from stdin);
+#                              also how to get back in if it's forgotten
+#   seed-settings [--if-missing] < settings.json
+#                              write shop settings (siteProfile, pricing,
+#                              catalogAvailability, faq) straight into the database
+#   backup > print.sqlite      consistent snapshot of the database (the web and
+#                              worker keep running)
+#   restore < print.sqlite     replace the database with a snapshot; the web and
+#                              worker are paused meanwhile and migrations re-run
+#   version                    image version details
+PF_COMPONENT=print-farm
+# shellcheck source=../lib/print-farm/common.sh
+. /usr/local/lib/print-farm/common.sh
+
+usage() { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; }
+
+[ "$(id -u)" -eq 0 ] || die "Run as root: docker exec <container> print-farm $*"
+
+cmd_health() {
+  bun -e "fetch('http://127.0.0.1:$WEB_PORT/api/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))" \
+    || { echo "web is not healthy" >&2; exit 1; }
+  bun -e "fetch('http://127.0.0.1:7654/api/health').then(r=>{if(r.status>=500)process.exit(1)}).catch(()=>process.exit(1))" \
+    || { echo "nginx is not answering on :7654" >&2; exit 1; }
+  # The worker refreshes the worker:heartbeat kv row (TTL 30s) while alive.
+  sqlite_js "
+    const r = db.query('SELECT 1 AS ok FROM kv WHERE key = ? AND (expiresAt IS NULL OR expiresAt > ?)').get('worker:heartbeat', Date.now());
+    db.close(); process.exit(r ? 0 : 1);" \
+    || { echo "worker heartbeat missing" >&2; exit 1; }
+}
+
+cmd_admin_password() {
+  [ -z "$(admin_password_hash)" ] || die "ADMIN_PASSWORD or ADMIN_PASSWORD_HASH is set in the container's environment, which takes precedence.
+  Change or remove it there (and recreate the container) instead."
+  local hash
+  # hash-password.mjs prompts on a terminal and reads stdin otherwise; it
+  # refuses anything under 12 or over 72 bytes.
+  hash=$(bun /app/apps/server/scripts/hash-password.mjs | tail -n1) || die "The password was not changed."
+  [[ "$hash" =~ ^\$2[aby]\$1[2-9]\$[./A-Za-z0-9]{53}$ ]] || die "Hashing failed; the password was not changed."
+  # The owner's password lives in the database, where the web reads it at
+  # every login: no restart needed.
+  sqlite_js "
+    db.query(\`INSERT INTO AppSetting (key, value, updatedAt) VALUES ('adminPassword', ?, ?)
+              ON CONFLICT (key) DO UPDATE SET value = excluded.value, updatedAt = excluded.updatedAt\`)
+      .run(JSON.stringify({ hash: process.env.HASH }), Date.now());
+    db.close();" "HASH=$hash"
+  rm -f "$SECRETS_DIR/setup-code"
+  log "Admin password changed."
+}
+
+cmd_seed_settings() {
+  local -a e=(PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp "DATABASE_PATH=$DB_FILE")
+  ( cd /app && exec_with_env e s6-setuidgid "$STORAGE_USER" bun apps/server/scripts/seed-settings.mjs "$@" )
+}
+
+cmd_backup() {
+  [ ! -t 1 ] || die "Redirect the snapshot to a file: docker exec <container> print-farm backup > print.sqlite"
+  snap="$DB_DIR/.backup-$$.sqlite"
+  trap 'rm -f "${snap:-}"' EXIT
+  rm -f "$snap"
+  # VACUUM INTO reads under one transaction: the shop keeps running.
+  sqlite_js "db.query('VACUUM INTO ?').run(process.env.SNAP); db.close();" "SNAP=$snap" >&2
+  cat "$snap"
+}
+
+cmd_restore() {
+  [ ! -t 0 ] || die "Feed the snapshot on stdin: docker exec -i <container> print-farm restore < print.sqlite"
+  incoming="$STAGE_DIR/incoming-$$.sqlite"
+  install -d -m 0711 -o root -g root "$STAGE_DIR"
+  rm -f "$incoming"
+  trap 'rm -f "${incoming:-}"' EXIT
+  cat > "$incoming"
+  "$LIB_DIR/restore-db.sh" "$incoming" || {
+    rc=$?
+    [ "$rc" = 65 ] && die "That file is not a usable print-farm database; nothing was changed."
+    return "$rc"
+  }
+}
+
+cmd_version() {
+  echo "OrcaSlicer $(cenv ORCA_VERSION)"
+  echo "Bun $(bun --version)"
+  echo "Node $(node --version)"
+  [ -f /etc/print-farm/version ] && cat /etc/print-farm/version
+  return 0
+}
+
+command=${1:-}
+[ $# -gt 0 ] && shift
+case "$command" in
+  health) cmd_health ;;
+  admin-password) cmd_admin_password ;;
+  seed-settings) cmd_seed_settings "$@" ;;
+  backup) cmd_backup ;;
+  restore) cmd_restore ;;
+  version) cmd_version ;;
+  ""|-h|--help|help) usage ;;
+  *) usage >&2; exit 64 ;;
+esac

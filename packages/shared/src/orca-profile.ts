@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { LAYER_HEIGHTS_UM, MATERIAL_IDS, type LayerHeightUm, type MaterialId } from "./quote-types";
-import type { PrinterProfileSpec } from "./printer";
+import { STAND_IN_PRINTER_NAME, type PrinterProfileSpec } from "./printer";
 
 /**
  * OrcaSlicer presets as this shop handles them: generated from Orca's bundled
@@ -94,13 +94,14 @@ export function presetKind(p: OrcaProfile): ProfileKind | null {
   return null;
 }
 
-// Keys that must never reach the CLI. Export-side bookkeeping (see
-// overlay-numakers-profiles.py: `filament_notes` as a bare "" aborts Orca 2.4.1
-// before slicing), plus everything that would make Orca act beyond slicing:
+// Keys that must never reach the CLI. Export-side bookkeeping (some exports
+// write `filament_notes` as a bare "", which aborts Orca 2.4.1 before slicing), plus everything that would make Orca act beyond slicing:
 // `post_process` runs scripts on the output, the print-host keys upload it
 // somewhere, and `filename_format` names output files.
 const DROP_KEYS = new Set([
   "inherits",
+  // OrcaSlicer 2.5's preset templates; flattening has already layered them in.
+  "include",
   "setting_id",
   "filament_notes",
   "__vendor",
@@ -145,6 +146,31 @@ const FILAMENT_FAMILY: Record<MaterialId, { re: RegExp; label: string }> = {
   OTHER_3: { re: /./, label: "filament" },
   OTHER_4: { re: /./, label: "filament" },
 };
+
+/** Orca `filament_type`s that name exactly one stock tier, for a filament
+ *  preset nothing else places (the profiles folder without a material
+ *  subfolder). Silk, matte, PETG-CF and the shop's own materials share a type
+ *  with another tier, so they always need their folder. */
+const DEFAULT_MATERIAL_BY_TYPE: Record<string, MaterialId> = {
+  PLA: "PLA",
+  "PLA-CF": "PLA_CF",
+  PETG: "PETG",
+  ABS: "ABS",
+  ASA: "ASA",
+  TPU: "TPU",
+};
+
+export function defaultMaterialFor(flat: OrcaProfile): MaterialId | null {
+  const type = firstValue(flat.filament_type).trim().toUpperCase().replace(/[\s_]+/g, "-");
+  return DEFAULT_MATERIAL_BY_TYPE[type] ?? null;
+}
+
+/** The tier a profiles-folder subfolder names (filament/PETG_PREMIUM/): its id,
+ *  any case, "-" or " " for "_". Null for anything else. */
+export function materialFromFolder(name: string): MaterialId | null {
+  const id = name.trim().toUpperCase().replace(/[\s-]+/g, "_");
+  return (MATERIAL_IDS as readonly string[]).includes(id) ? (id as MaterialId) : null;
+}
 
 const KIND_LABEL: Record<ProfileKind, string> = { machine: "printer", process: "process", filament: "filament" };
 
@@ -236,6 +262,10 @@ export function applyActiveProfiles(base: PrinterProfileSpec, uploads: readonly 
       if (meta.data.bedMm) spec.bedMm = meta.data.bedMm;
       if (meta.data.nozzleMm) spec.nozzleMm = meta.data.nozzleMm;
       spec.machine = meta.data.presetName;
+      // The owner's own printer is live: the generic stand-in is replaced, and
+      // so is its name, unless the shop was given one for customers.
+      if (base.placeholder && base.name === STAND_IN_PRINTER_NAME) spec.name = meta.data.presetName;
+      delete spec.placeholder;
     }
     const material = slotMaterial(slot);
     if (material) {

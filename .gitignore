@@ -46,3 +46,6 @@ data/
 *.sqlite-wal
 *.sqlite-shm
 .pg-export*/
+
+# The compose file's optional profiles folder (your OrcaSlicer exports).
+/profiles/

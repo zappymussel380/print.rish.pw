@@ -3,7 +3,7 @@
  * inside the request context (cookies) and gates /api/admin; any other path is
  * a page from ../pages. Both get the same security headers.
  */
-import { ADMIN_AUDIENCE, TOKEN_ISSUER, adminCookieName } from "@print/shared/session-constants";
+import { ADMIN_AUDIENCE, TOKEN_ISSUER, adminCookieName, isSecureRequest } from "@print/shared/session-constants";
 import { compressResponse } from "../lib/compress";
 import { verifyJwt } from "../lib/jwt";
 import { logger, safeErrorMessage } from "../lib/logger";
@@ -51,8 +51,10 @@ function match(pathname: string): { route: CompiledRoute; params: Record<string,
   return null;
 }
 
-function isHttps(): boolean {
-  return (process.env.APP_ORIGIN ?? "").startsWith("https://");
+/** Whether this request came over HTTPS: APP_ORIGIN is https, and nginx did
+ *  not mark it a direct LAN visit (DIRECT_ACCESS=1; see isSecureRequest). */
+function isHttps(request: Request): boolean {
+  return isSecureRequest(process.env.APP_ORIGIN, request.headers.get("x-direct-visit"));
 }
 
 async function isAdminRequest(request: Request): Promise<boolean> {
@@ -60,12 +62,12 @@ async function isAdminRequest(request: Request): Promise<boolean> {
   if (!secret) return false;
   const key = new TextEncoder().encode(secret);
   if (key.byteLength < 32) return false;
-  const token = parseCookieHeader(request.headers.get("cookie")).get(adminCookieName(isHttps()));
+  const token = parseCookieHeader(request.headers.get("cookie")).get(adminCookieName(isHttps(request)));
   const payload = await verifyJwt<{ role?: string }>(token, key, { issuer: TOKEN_ISSUER, audience: ADMIN_AUDIENCE });
   return payload?.role === "admin";
 }
 
-function contentSecurityPolicy(): string {
+function contentSecurityPolicy(secure: boolean): string {
   // No script nonce is needed: the pages load every script from /assets/ and
   // inline none.
   const frameSrc = process.env.GOOGLE_MAPS_EMBED_URL ? "https://www.google.com" : "'none'";
@@ -82,7 +84,9 @@ function contentSecurityPolicy(): string {
     "base-uri 'self'",
     "form-action 'self'",
     "object-src 'none'",
-    ...(isHttps() ? ["upgrade-insecure-requests"] : []),
+    // Only on an HTTPS visit: on a plain-HTTP LAN visit it would send every
+    // asset to https:// on an address that doesn't serve it.
+    ...(secure ? ["upgrade-insecure-requests"] : []),
   ].join("; ");
 }
 
@@ -97,18 +101,23 @@ function mutable(response: Response): Response {
   }
 }
 
-export function withSecurityHeaders(input: Response, pathname: string): Response {
+export function withSecurityHeaders(input: Response, pathname: string, secure = isSecureRequest(process.env.APP_ORIGIN, null)): Response {
   const response = mutable(input);
   const h = response.headers;
-  h.set("Content-Security-Policy", contentSecurityPolicy());
+  h.set("Content-Security-Policy", contentSecurityPolicy(secure));
   h.set("X-Content-Type-Options", "nosniff");
   h.set("X-Frame-Options", "DENY");
   h.set("Referrer-Policy", "strict-origin-when-cross-origin");
   h.set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()");
-  if (!/^http:\/\/(?!(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$)/.test(process.env.APP_ORIGIN ?? "")) {
-    h.set("Cross-Origin-Opener-Policy", "same-origin");
-  }
-  if (isHttps()) h.set("Strict-Transport-Security", "max-age=31536000");
+  // Browsers ignore COOP on a plain-http origin other than localhost (a home
+  // network address, or a LAN visit to an HTTPS shop) and log an error on
+  // every page for it.
+  const appOrigin = process.env.APP_ORIGIN ?? "";
+  const coop = appOrigin.startsWith("https://")
+    ? secure
+    : !/^http:\/\/(?!(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$)/.test(appOrigin);
+  if (coop) h.set("Cross-Origin-Opener-Policy", "same-origin");
+  if (secure) h.set("Strict-Transport-Security", "max-age=31536000");
   if (
     pathname.startsWith("/api/admin") ||
     pathname.startsWith("/api/quotations/") ||
@@ -130,7 +139,7 @@ function jsonError(status: number, code: string, message: string, headers?: Reco
 
 /** Server-rendered pages and their /assets. GET and HEAD only. */
 async function handlePage(request: Request, pathname: string): Promise<Response> {
-  const respond = (response: Response) => withSecurityHeaders(response, pathname);
+  const respond = (response: Response) => withSecurityHeaders(response, pathname, isHttps(request));
   if (request.method !== "GET" && request.method !== "HEAD") {
     return respond(new Response("Method not allowed", { status: 405, headers: { Allow: "GET, HEAD" } }));
   }
@@ -164,7 +173,7 @@ export async function handle(request: Request): Promise<Response> {
 async function dispatch(request: Request): Promise<Response> {
   const url = new URL(request.url);
   const pathname = url.pathname;
-  const respond = (response: Response) => withSecurityHeaders(response, pathname);
+  const respond = (response: Response) => withSecurityHeaders(response, pathname, isHttps(request));
 
   if (!pathname.startsWith("/api/")) return handlePage(request, pathname);
 
@@ -172,7 +181,10 @@ async function dispatch(request: Request): Promise<Response> {
   if (!found) return respond(jsonError(404, "NOT_FOUND", "Not found"));
 
   const isAdminPath = pathname.startsWith("/api/admin");
-  if (isAdminPath && pathname !== "/api/admin/login" && !(await isAdminRequest(request))) {
+  // The first-run claim (create the admin password with the setup code) is
+  // reached before there is any admin to be.
+  const isLogin = pathname === "/api/admin/login" || pathname === "/api/admin/claim";
+  if (isAdminPath && !isLogin && !(await isAdminRequest(request))) {
     return respond(jsonError(401, "UNAUTHENTICATED", "Admin login required"));
   }
 

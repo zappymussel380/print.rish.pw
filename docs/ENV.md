@@ -1,39 +1,66 @@
 # Environment variables
 
-Copy `.env.example` to `.env`, fill in values, and run `chmod 0600 .env`.
-Production secrets have no usable defaults and are validated before startup.
+None of these is needed: the shop is set up in the browser, and the server
+settings (web address, reverse proxy, printer) are kept in
+`/data/config/settings.json`. A variable set here (in a `.env` beside the
+compose file, `chmod 0600`) overrides the browser setting of the same meaning,
+which is then shown locked. docker-compose.yml passes every variable in `.env`
+to the shop (`env_file`), so keep only these settings there.
 
-## Core and database
+The image, published port, data and profiles folders and memory limits are
+not variables: they're written in docker-compose.yml itself (`image:`,
+`ports:`, `volumes:`, `mem_limit`/`memswap_limit`, and the `/tmp` tmpfs
+`size=`). Change them there.
+
+`TZ` is set in docker-compose.yml too (`environment:`, `Asia/Kolkata` by
+default): the container's local time, for every process in it — logs, nginx,
+the web, the worker, OrcaSlicer and the maintenance scripts. It must name a
+zone under `/usr/share/zoneinfo`; anything else falls back to UTC with a line
+in the log. Customer-facing dates (quotations, PDFs, backup names) are India
+time whatever it says.
+
+## Core
 
 | Variable | Required | Default | Notes |
 | --- | --- | --- | --- |
-| `APP_ORIGIN` | production | local HTTP origin | Exact public origin used for CSRF, cookies, CSP/HSTS, and generated links. Production requires HTTPS and no path/query. |
-| `PROXY_BIND` | deployment | `127.0.0.1` | Host address for compose port 8080. Use only the private address reached by the public proxy; never `0.0.0.0`. |
-| `TRUSTED_PROXY_CIDR` | compose | none | Required exact transport source allowed to assert client IP/scheme. Accepts one IPv4 host (no prefix or `/32`) or unbracketed IPv6 host (no prefix or `/128`); startup rejects subnets, lists, hostnames, and invalid/config syntax. |
-| `DATABASE_PATH` | non-compose | `/data/db/print.sqlite` | The SQLite file shared by api and worker. Compose sets it; set it only for `pnpm dev` outside Docker. Must be an absolute path on a local filesystem. |
-
-The PostgreSQL and Redis variables (`POSTGRES_*`, `MIGRATION_DATABASE_URL`,
-`DATABASE_URL`, `WORKER_DATABASE_URL`, `REDIS_PASSWORD`, `REDIS_URL`) are no
-longer read by any service. Keep them in `.env` until the one-time move to
-SQLite has run (see [DATABASE.md](DATABASE.md#moving-from-postgresql-one-time-december-2026));
-after that they can be deleted.
+| `APP_ORIGIN` | no | the web address in Settings → Server, else `http://localhost:7654` | Exact public origin used for CSRF, cookies, CSP/HSTS, and generated links. HTTPS unless it is localhost or a private-network address; no path/query. With an https origin, a direct LAN visit served through `DIRECT_ACCESS=1` gets non-Secure cookies and no HSTS/upgrade-insecure-requests; every other request is treated as HTTPS. |
+| `TRUSTED_PROXY_CIDR` | no | Settings → Server | The one transport source allowed to assert the client IP/scheme: one IPv4 host (no prefix or `/32`) or unbracketed IPv6 host (no prefix or `/128`), or `host` for a proxy on the same computer (the container's gateway); startup rejects subnets, lists, hostnames, and invalid/config syntax. Empty: nothing is trusted and every peer is served as itself. |
+| `REAL_IP_HEADER` | no | `X-Real-IP` | Where that forwarder puts the client address: `X-Real-IP` or `CF-Connecting-IP`. |
+| `DIRECT_ACCESS` | no | `0` | `1`: with `TRUSTED_PROXY_CIDR` set, other peers are served too, each identified by its own address and scheme, instead of getting 403. For LAN access at `http://<PROXY_BIND>:<PROXY_PORT>` beside a tunnel; those visits get non-Secure cookies under their own names. |
 
 Despite its historical name, `TRUSTED_PROXY_CIDR` is deliberately a single-host
 allowlist, not a network. It must match the outer proxy's transport address as
-shown by the compose proxy's `peer=` access-log field. Firewall port 8080 to the
-same source; compose nginx also returns 403 to every other transport peer. The
-compose proxy overwrites `X-Real-IP` and `X-Forwarded-For` and passes the original
-transport peer internally as `X-Proxy-Peer-IP`.
+the container sees it — the `peer=` field of its nginx access log. Firewall the
+published port to the same source; the container's nginx also returns 403 to
+every other transport peer. It overwrites `X-Real-IP` and `X-Forwarded-For` and
+passes the original transport peer internally as `X-Proxy-Peer-IP`.
+
+### Generated inside the container
+
+`DATABASE_PATH` is not configured: the database is `/data/db/print.sqlite`,
+owned by the web's unprivileged user. `SESSION_SECRET` is generated on first
+boot (64 hex characters) and kept root-only in `/data/secrets` unless the
+environment pins one.
 
 ## Session/admin secrets
 
 | Variable | Required | Notes |
 | --- | --- | --- |
-| `SESSION_SECRET` | yes | At least 32 random bytes; signs purpose-separated quote, admin, and shipping tokens. Generate with `openssl rand -hex 32`. |
-| `ADMIN_PASSWORD_HASH` | yes | Generate with the prompt-only `pnpm --filter @print/server hash-password`. Input must have at least 12 characters and at most 72 UTF-8 bytes. |
+| `SESSION_SECRET` | no | Generated in `/data/secrets/session-secret` when unset. Pin it (at least 32 random bytes) only to keep an existing install's value. Signs purpose-separated quote, admin, and shipping tokens. |
+| `ADMIN_PASSWORD` | no | Overrides the owner's password; hashed at every start, never stored. |
+| `ADMIN_PASSWORD_HASH` | no | A pinned bcrypt hash (cost 12+); overrides the owner's password. Without either, the first visitor creates one with the one-time setup code from the container log; it is kept in the database and changed with `print-farm admin-password`. |
 
-Docker Compose interpolates `$` in `.env`; double every `$` in the bcrypt hash
-to `$$`. The container receives the intended single-dollar value.
+Docker Compose interpolates `$` in `.env`: put a pinned bcrypt hash in single
+quotes (`ADMIN_PASSWORD_HASH='$2a$12$…'`), or double every `$` to `$$`.
+
+## Printer
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `PRINTER_MACHINE` | Settings → Server | No default printer. Unset (here and in the browser): advanced mode on a generic placeholder, and no quotes until your own OrcaSlicer printer preset is live. Otherwise an exact OrcaSlicer machine preset (`/etc/print-farm/printers.tsv` in the image); `init` generates its profiles into `/data/printer` and regenerates them when the choice or OrcaSlicer changes. |
+| `PRINTER_MULTI_MATERIAL` | `0` | `1` for an AMS/MMU/tool changer (automatic multicolour). |
+| `ADVANCED_PROFILES` | `0` | `1`: the owner uploads OrcaSlicer presets in admin → Slicer profiles. |
+| `PRINTER_DISPLAY_NAME` | | The printer's name in customer copy. |
 
 ## Business and third-party services
 
@@ -43,11 +70,11 @@ to `$$`. The container receives the intended single-dollar value.
 | `CONTACT_EMAIL` | empty | Unused. The public contact email, phone and address are set in admin → Site. |
 | `GOOGLE_MAPS_EMBED_URL` | empty | Optional exact Google Maps HTTPS embed URL; enables Google in CSP `frame-src`. |
 | `RESEND_API_KEY` / `MAIL_TO` | none | Contact-form delivery through Resend, used until admin → Settings → Email is saved (which also offers SMTP and replaces all three). Without either, the contact page shows WhatsApp and the shop's details instead of a form. Messages contain the submitted name, email, subject, and message. |
-| `CONTACT_FROM` | `print.rish.pw <contact@rish.pw>` | Verified Resend sender (until admin → Settings → Email is saved). |
-| `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | empty | Both enable order notifications containing customer/order details and static, PII-free operator alerts. These remain api-only secrets. |
+| `CONTACT_FROM` | unset (mail off) | Verified Resend sender (until admin → Settings → Email is saved). |
+| `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | empty | Both enable order notifications containing customer/order details and static, PII-free operator alerts. These remain web-only secrets. |
 | `TELEGRAM_MESSAGE_THREAD_ID` | empty | Optional positive Telegram forum topic ID. |
 | `SHIPROCKET_EMAIL` / `SHIPROCKET_PASSWORD` | none | Optional API-user credentials for shipping estimates; do not use the dashboard login. Used until admin → Shipping is saved, which then replaces all three. Without either, the quote page has no shipping estimator. |
-| `SHIPROCKET_PICKUP_PINCODE` | `781001` | Workshop origin pincode (until admin → Shipping is saved). |
+| `SHIPROCKET_PICKUP_PINCODE` | unset (shipping off) | Workshop origin pincode (until admin → Shipping is saved). |
 
 Treat third-party configuration as a privacy decision, not only a technical
 one. Review vendor retention/access terms before enabling it.
@@ -56,8 +83,8 @@ one. Review vendor retention/access terms before enabling it.
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `UPLOAD_DIR` | `./data/uploads` | Model/thumbnail vault (`/data/uploads` in Compose). |
-| `PDF_DIR` | `./data/pdfs` | Quotation PDF vault (`/data/pdfs` in Compose). |
+| `UPLOAD_DIR` | `./data/uploads` | Model/thumbnail vault (fixed at `/data/uploads` in the image). |
+| `PDF_DIR` | `./data/pdfs` | Quotation PDF vault (fixed at `/data/pdfs` in the image). |
 | `MAX_UPLOAD_MB` | `300` | Per-file limit; values above the hard 300 MiB cap are reduced to 300. |
 | `MAX_SESSION_UPLOAD_MB` | `900` | Persistent active-upload bytes per anonymous quote session. |
 | `UPLOAD_WINDOW_MB` | `900` | Accepted upload bytes per observed IP per 10 minutes. |
@@ -67,7 +94,6 @@ one. Review vendor retention/access terms before enabling it.
 | `UPLOAD_RETENTION_HOURS` | `48` | Unattached upload lifetime. This and the two below apply until admin → Settings → File clean-up is saved. |
 | `FILE_RETENTION_DAYS` | `30` | Model-file lifetime after all referencing quotations are terminal and old. Quotation/model rows and PDFs remain until the quotation sweep. |
 | `QUOTATION_RETENTION_DAYS` | `90` | Deletion threshold measured from `updatedAt` for `COMPLETED`, `DELIVERED`, and `CANCELLED` quotations. Policy caps the threshold at 90 days, so larger values are reduced to 90; the next daily sweep deletes the quotation and its customer/contact/address data, items/history, PDF, and models that become unreferenced. Non-terminal quotations do not age out. |
-| `PRINT_DB_DIR`, `PRINT_UPLOAD_DIR`, `PRINT_PDF_DIR` | none | Required host paths when using `docker-compose.vault.yml`. |
 
 ## Worker
 
@@ -77,16 +103,16 @@ one. Review vendor retention/access terms before enabling it.
 | `SLICE_TIMEOUT_SECONDS` | `600` | Per-slice timeout; hard maximum 900 seconds. Sized for sculpt-detail models on the worker's shared CPU quota. |
 | `THUMB_SIZE` | `512` | Square PNG size; hard maximum 1024 px. |
 | `ORCA_BIN` | `/opt/orca/AppRun` | Baked-in executable. |
-| `ORCA_VERSION` | `2.4.2` | Must agree with the pinned image/cache pipeline version. |
+| `ORCA_VERSION` | `2.5.1` | Must agree with the pinned image/cache pipeline version. |
 | `STEP_CONVERT_BIN` | `/usr/bin/occt-draw` | OpenCASCADE DRAW harness used to tessellate STEP uploads inside the parse sandbox (baked into the worker image). |
 | `STEP_CONVERT_TIMEOUT_SECONDS` | `120` | Per-file STEP→STL conversion timeout; hard maximum 600 seconds. |
-| `PROFILES_DIR` | worker profiles | Flattened, committed A1 profiles. |
+| `PROFILES_DIR` | `/data/printer` | The printer's generated profile set. |
 | `SLICE_WORK_DIR` | `/tmp/slice-jobs` | Private per-job scratch root. |
 | `SLICER_UID` / `SLICER_GID` | `1002` / `3000` | Base identity for untrusted per-job slicer processes. |
 | `STORAGE_UID` / `STORAGE_GID` | `1001` / `1001` | Durable storage owner. |
-| `LOG_LEVEL` | `info` | Structured api/worker log level (pino-compatible JSON lines). |
+| `LOG_LEVEL` | `info` | Structured web/worker log level. |
 | `ALLOW_INSECURE_SLICER` | false | Dangerous local-development escape hatch. Ignored in production; never deploy it. |
-| `STUB_SLICER` | false | Source-run HTTP-flow harness only. Literal `true` requires `NODE_ENV=development` or `test`; worker startup refuses it otherwise. It writes synthetic cache rows, so use only a disposable database file. Intentionally absent from Compose. |
+| `STUB_SLICER` | false | Source-run HTTP-flow harness only. Literal `true` requires `NODE_ENV=development` or `test`; worker startup refuses it otherwise. It writes synthetic cache rows, so use only a disposable integration database. Intentionally absent from Compose. |
 
 The worker also receives `MAX_UPLOAD_MB`, `MAX_SESSION_UPLOAD_MB`,
 `MAX_MODELS_PER_SESSION`, and `STORAGE_RESERVE_MB`, because the ingest consumer
@@ -97,15 +123,22 @@ not deployment tuning knobs.
 
 ## Process exposure
 
-- `migrate`: only `DATABASE_PATH` and the `db` volume, no network; exits after
-  applying migrations.
-- `api`: explicit allowlist of the database path, storage paths,
-  session/admin and configured provider secrets, and upload quota settings.
-- `worker`: the database path, storage paths, and worker knobs only. It
-  receives no session/admin/provider secrets and has no network at all. Heartbeat alerting is observed and sent by api. Each Orca process
-  gets a private model copy and a minimal explicit, credential-free environment
-  containing only process basics such as `PATH`, locale, `HOME`, and
-  `XDG_RUNTIME_DIR`. Compose CPU, memory, and PID limits apply to the whole
-  worker container and all concurrent slicers, not individually to each Orca
-  process; the slicer timeout is per job. Production Compose does not forward
-  `STUB_SLICER`.
+Each process inside the container gets an environment built from scratch by
+its run script (`docker/rootfs/usr/local/lib/print-farm/*-run.sh`); values are
+exported, never placed on a command line. The container's own environment
+snapshot (`/run/s6/container_environment`) is readable by root only.
+
+- `migrate`: only the database path; exits after the snapshot and migrations.
+- `web`: explicit allowlist of the database path, session/admin and
+  configured provider secrets, and web quota settings.
+- `worker`: the database path, storage paths, and worker
+  knobs only. It receives no session/admin/provider secrets. Heartbeat alerting
+  is observed and sent by web. Each Orca process gets a private model copy and
+  a minimal explicit, credential-free environment containing only process
+  basics such as `PATH`, locale, `HOME`, and `XDG_RUNTIME_DIR`, under its own
+  uid, which can read neither `/data`, `/data/secrets`, the environment
+  snapshot nor another process's environment. The container's memory and PID
+  limits apply to everything in it — web included — not
+  individually to each Orca process; slicer and parse children run under
+  `choom -n 1000` so the kernel reaps them first. The slicer timeout is per
+  job. `STUB_SLICER` is never forwarded.

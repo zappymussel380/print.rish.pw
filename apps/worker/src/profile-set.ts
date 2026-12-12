@@ -3,7 +3,7 @@ import { chmod, copyFile, mkdir, readFile, readdir, rename, rm, stat, writeFile 
 import { join } from "node:path";
 import { all, sql, type SlicerProfileUpload } from "@print/db";
 import {
-  CUSTOM_FILAMENT_SLOTS,
+  FILAMENT_SLOTS,
   applyActiveProfiles,
   cleanProfile,
   isProfileSlot,
@@ -36,7 +36,7 @@ const OLD_SET_GRACE_MS = 60 * 60 * 1000;
 function liveProfiles(): Pick<SlicerProfileUpload, "id" | "slot" | "meta">[] {
   return all(sql`
     SELECT "id", "slot", "meta" FROM "SlicerProfileUpload" WHERE "status" = 'ACTIVE'
-    ${config.advancedProfiles ? sql.empty : sql`AND "slot" IN ${sql.in([...CUSTOM_FILAMENT_SLOTS])}`}`);
+    ${config.advancedProfiles ? sql.empty : sql`AND "slot" IN ${sql.in([...FILAMENT_SLOTS])}`}`);
 }
 
 /** The build volume models are packed onto and judged against: the owner's

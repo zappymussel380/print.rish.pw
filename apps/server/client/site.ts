@@ -3,7 +3,7 @@ import { setIcon } from "./icons";
 
 /* ---------- theme ---------- */
 
-const STORAGE_KEY = "rish-theme";
+const STORAGE_KEY = "print-farm-theme";
 type Preference = "system" | "light" | "dark";
 
 function storedPreference(): Preference {
@@ -76,4 +76,22 @@ if (menuButton && mobileNav) {
   window.addEventListener("pageshow", (event) => {
     if (event.persisted) setOpen(false);
   });
+}
+
+// /materials: the filament matrix shows the reason behind the rating under
+// the pointer (or the focused cell) in the strip under the table.
+const matrixReason = document.querySelector<HTMLElement>("[data-matrix-reason]");
+if (matrixReason) {
+  let active: HTMLElement | null = null;
+  const show = (cell: HTMLElement) => {
+    active?.classList.remove("matrix-active");
+    active = cell;
+    cell.classList.add("matrix-active");
+    // Server-rendered, escaped markup from the page's own data.
+    matrixReason.innerHTML = cell.dataset.reason ?? "";
+  };
+  for (const cell of document.querySelectorAll<HTMLElement>("[data-matrix-cell]")) {
+    cell.addEventListener("pointerenter", () => show(cell));
+    cell.addEventListener("focus", () => show(cell));
+  }
 }

@@ -16,6 +16,7 @@ import {
   summariseItems,
 } from "@print/shared";
 import { getQuotationAccessCookie, quotationAccessMatches } from "../lib/quotation-access";
+import { MIN_ADMIN_PASSWORD, adminSetupOpen } from "../lib/admin-auth";
 import { getSiteProfile, profileWhatsappUrl } from "../lib/site-profile";
 import { html } from "./html";
 import { icon } from "./icons";
@@ -147,8 +148,39 @@ export async function quotationPage(_request: Request, pathname: string, number:
   return renderPage({ pathname, title: "Quotation confirmed", noindex: true, scripts: ["quotation"], body });
 }
 
-/** /admin/login. ./client/login.ts posts the password to /api/admin/login. */
+/** /admin/login. ./client/login.ts posts the password to /api/admin/login.
+ *  A new shop has no password yet: then this is where the first visitor
+ *  creates one, with the one-time setup code from the container's log. */
 export async function adminLoginPage(_request: Request, pathname: string): Promise<Response> {
+  if (await adminSetupOpen()) {
+    const body = html`<div class="login">
+  <div class="login-kicker">${icon("lock", "icon", 1.8)}<span class="eyebrow">Admin · first run</span></div>
+  <h1 class="section-title">Create the admin password</h1>
+  <p class="text-sm muted mt-2">Welcome! To prove this is your shop, enter the setup code from the container's log:</p>
+  <pre class="text-xs muted mt-2"><code>docker logs print-farm 2&gt;&amp;1 | grep "setup code"</code></pre>
+  <form class="mt-6" data-claim-form novalidate>
+    <label class="field">
+      <span class="field-label">Setup code</span>
+      <input type="text" name="code" autofocus autocomplete="off" spellcheck="false" class="input-base claim-code" placeholder="XXXX-XXXX" required>
+    </label>
+    <label class="field mt-4">
+      <span class="field-label">New admin password</span>
+      <input type="password" name="password" autocomplete="new-password" minlength="${String(MIN_ADMIN_PASSWORD)}" maxlength="72" class="input-base" required>
+      <span class="text-xs faint">${MIN_ADMIN_PASSWORD}–72 characters.</span>
+    </label>
+    <label class="field mt-4">
+      <span class="field-label">Repeat it</span>
+      <input type="password" name="confirm" autocomplete="new-password" class="input-base" required>
+    </label>
+    <p class="form-error mt-3" role="alert" data-form-error hidden></p>
+    <button type="submit" class="btn-pill btn-block mt-6" data-submit disabled>
+      <span data-idle>Create and sign in</span>
+      <span data-busy hidden>${icon("loader", "icon-sm spin", 2)}<span class="sr-only">Saving</span></span>
+    </button>
+  </form>
+</div>`;
+    return renderPage({ pathname, title: "Set up", noindex: true, scripts: ["login"], body });
+  }
   const body = html`<div class="login">
   <div class="login-kicker">${icon("lock", "icon", 1.8)}<span class="eyebrow">Admin</span></div>
   <h1 class="section-title">Sign in</h1>
@@ -164,6 +196,7 @@ export async function adminLoginPage(_request: Request, pathname: string): Promi
       <span data-busy hidden>${icon("loader", "icon-sm spin", 2)}<span class="sr-only">Signing in</span></span>
     </button>
   </form>
+  <p class="text-xs faint mt-6">Forgot it? Run <code>docker exec -it print-farm print-farm admin-password</code> on the server.</p>
 </div>`;
   return renderPage({ pathname, title: "Sign in", noindex: true, scripts: ["login"], body });
 }

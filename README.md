@@ -1,72 +1,86 @@
-# print.rish.pw — Instant 3D-Printing Quotation System
+# print-farm — Instant 3D-Printing Quotation System
 
-A production 3D-printing quotation app - [print.rish.pw](https://print.rish.pw). Customers upload STL / 3MF / OBJ / AMF
-models, every model is **actually sliced** with OrcaSlicer (Bambu Lab A1, 0.4 mm
-nozzle — no mathematical estimation), and they get a live, itemised quote they
-can tweak and submit. Submitting generates a PDF and hands off to WhatsApp.
-Includes marketing pages and a password-protected admin dashboard.
+A self-hosted 3D-printing quotation app for your own print shop. Customers
+upload STL / 3MF / OBJ / AMF models, every model is **actually sliced** with
+OrcaSlicer using your printer's profiles (no mathematical estimation), and they
+get a live, itemised quote they can tweak and submit. Submitting generates a
+PDF and hands off to WhatsApp. Includes marketing pages and a
+password-protected admin dashboard.
 
-> Part of the [rish.pw](https://rish.pw) repository. **Only the code is MIT
-> licensed** — site content, photos and generated PDFs are not licensed for reuse.
+The image ships with no shop data: no printer, brand, contact details or
+addresses. You choose the printer (any of OrcaSlicer's 300+ single-nozzle
+printers, or upload your own OrcaSlicer presets), and the shop takes no quotes
+until one is set up.
+
+> Forked from [print.rish.pw](https://github.com/zappymussel380/print.rish.pw).
+> **Only the code is MIT licensed** (see `LICENSE`).
 
 ## Run your own print shop
 
-One command sets up your own copy on an x86_64 Linux server — your name, rates,
-materials and contact details — with automatic HTTPS:
+Deploy it like any other self-hosted image — one container, one data folder,
+set up in the browser:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zappymussel380/print.rish.pw/main/install.sh | sudo bash
+mkdir print-farm && cd print-farm
+curl -fsSLO https://raw.githubusercontent.com/mokshmridul/print-farm/main/docker-compose.yml
+docker compose up -d
+docker compose logs | grep "setup code"
 ```
 
-Update later with `sudo /opt/print-shop/update.sh`. See
-[docs/SELF-HOSTING.md](docs/SELF-HOSTING.md) for requirements, the HTTPS
-options, updates and rollback.
+Open `http://<this computer>:7654/admin`, enter the setup code, create the
+admin password, and the setup tour walks you through your printer (any of
+OrcaSlicer's 360+, or your own presets), filaments and shop details.
+Everything is kept in `./data`. Update with `docker compose pull && docker
+compose up -d` (the database is backed up first). It serves plain HTTP on
+:7654; put your reverse proxy or Cloudflare Tunnel in front for HTTPS and tell
+the shop about it in admin → Settings → Server. See
+[docs/SELF-HOSTING.md](docs/SELF-HOSTING.md).
 
 ## What's inside
 
 | Area | Tech |
 | --- | --- |
-| API + every page | Bun (`Bun.serve`), server-rendered HTML, hand-written CSS, vanilla TS modules bundled by `Bun.build` |
-| 3D preview | three.js (lazy-loaded chunk, client-only) |
-| Slicing worker | OrcaSlicer headless, consuming a SQLite-backed job queue |
-| Data, queue, cache, rate limits | SQLite (one file, WAL), plain SQL |
+| Web (pages + API) | Bun server, server-rendered HTML, TypeScript, small bundled client scripts |
+| 3D preview | three.js (client-only) |
+| Slicing worker | OrcaSlicer 2.5.3 headless, on Node, with a job queue in SQLite |
+| Data | SQLite (one file, WAL): records, job queue, rate limits, cache |
 | PDF | @react-pdf/renderer |
-| Deploy | Docker Compose (proxy · api · worker, plus a one-shot migrate) |
+| Deploy | One image: nginx · web · worker under s6-overlay; everything durable in `/data` |
 
 ## Repository layout
 
 ```
 print/
-├── apps/server/     Bun server: API routes, pages (public, quote, admin), client modules
-├── apps/worker/     queue worker: OrcaSlicer runner, thumbnails, retention
+├── apps/server/     Bun server: API routes (app/api), pages, client scripts, lib
+├── apps/worker/     slicing worker: OrcaSlicer runner, thumbnails, retention, profiles
 ├── packages/
-│   ├── db/          SQLite schema/migrations, SQL helpers, job queue, kv
+│   ├── db/          SQLite access, migrations, the job queue
 │   ├── shared/      catalog, pricing engine, zod schemas, helpers
 │   └── geometry/    STL/3MF/OBJ/AMF parser (bbox, volume, triangle soup)
-├── docker/          Dockerfiles + nginx proxy config
+├── docker/          the image: Dockerfile, s6 services + scripts (rootfs/), nginx site config
 └── docs/            architecture, install, deploy, env, db, api, pricing, …
 ```
 
 ## Quick start (development)
 
 ```bash
-pnpm install --frozen-lockfile                            # Node.js >= 24 and Bun 1.4
-# create apps/server/.env.local as in docs/INSTALL.md
-DATABASE_PATH=$PWD/.data/print.sqlite pnpm db:migrate  # creates the SQLite file
-pnpm --filter @print/server dev                        # site and API on :3001
+pnpm install --frozen-lockfile                 # Node.js >= 24, Bun >= 1.4
+DATABASE_PATH=./.data/print.sqlite bun packages/db/src/cli.ts packages/db/migrations
+cd apps/server && DATABASE_PATH=../../.data/print.sqlite bun --watch index.ts   # :3001
+pnpm -r test                                    # bun test in every package
 ```
 
-The native slicer worker should run through its hardened container, not under a
-credential-bearing local user. See the install guide for end-to-end slicing.
+Slicing needs OrcaSlicer and its sandbox, so run the real thing as the image:
+`docker build -f docker/Dockerfile -t ghcr.io/mokshmridul/print-farm:latest .`
+builds it; `docker compose up -d` then starts it on port 7654.
 
-See [docs/INSTALL.md](docs/INSTALL.md) for the full walkthrough and
-[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for production.
+See [docs/SELF-HOSTING.md](docs/SELF-HOSTING.md) to run a shop and
+[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for reverse proxies and production.
 
 ## Documentation
 
 - [Architecture](docs/ARCHITECTURE.md) — how the pieces fit together
-- [Install](docs/INSTALL.md) — local development
-- [Self-hosting](docs/SELF-HOSTING.md) — one-command install, updates, rollback
+- [Self-hosting](docs/SELF-HOSTING.md) — compose file, first run, updates, rollback
 - [Deployment](docs/DEPLOYMENT.md) — production, proxy topology, the VPS edge
 - [Environment](docs/ENV.md) — every variable
 - [Database](docs/DATABASE.md) — schema and migrations
@@ -76,4 +90,3 @@ See [docs/INSTALL.md](docs/INSTALL.md) for the full walkthrough and
 - [Maintenance](docs/MAINTENANCE.md) — backups, retention, upgrades
 - [Security](docs/SECURITY.md) — threat model, mitigations, residual risks
 - [Hardening review](docs/HARDENING.md) — independent findings and remediation status
-- [Storage vault + LXC](docs/STORAGE_VAULT_LXC.md) — encrypted `/dev/sde1` layout and migration
