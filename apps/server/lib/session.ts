@@ -108,3 +108,30 @@ export async function verifyAdminToken(token: string | undefined): Promise<boole
   const payload = await verify<{ role?: string }>(token, ADMIN_AUDIENCE);
   return payload?.role === "admin";
 }
+
+// ---------------------------------------------------------------------------
+// Backup unlock: the admin password entered again, for the parts of a backup
+// that hold customer data (the database, the files). Its own short-lived
+// cookie beside the admin session, scoped to the backup API.
+// ---------------------------------------------------------------------------
+
+const BACKUP_UNLOCK_AUDIENCE = "backup-unlock";
+export const BACKUP_UNLOCK_TTL_SECONDS = 15 * 60;
+
+function backupUnlockCookieName(): string {
+  // No __Host- prefix: that requires Path=/, and this one is narrower.
+  return secureCookies() ? "__Secure-rsp_backup" : "rsp_backup";
+}
+
+export async function createBackupUnlock(): Promise<void> {
+  const token = await sign({ role: "admin", unlock: "backup" }, BACKUP_UNLOCK_TTL_SECONDS, BACKUP_UNLOCK_AUDIENCE);
+  const store = await cookies();
+  store.set(backupUnlockCookieName(), token, { ...cookieBase(), path: "/api/admin/backup", maxAge: BACKUP_UNLOCK_TTL_SECONDS });
+}
+
+/** Whether the admin re-entered the password in the last 15 minutes. */
+export async function hasBackupUnlock(): Promise<boolean> {
+  const store = await cookies();
+  const payload = await verify<{ role?: string; unlock?: string }>(store.get(backupUnlockCookieName())?.value, BACKUP_UNLOCK_AUDIENCE);
+  return payload?.role === "admin" && payload.unlock === "backup";
+}

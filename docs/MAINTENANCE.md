@@ -6,6 +6,34 @@ Durable state is the SQLite database (`db` volume: quotation/customer PII, slice
 cache, settings), uploads/thumbnails, and PDFs. Database snapshots and PDFs are
 sensitive even when model files have expired.
 
+### From the browser (admin → Settings → Backup & restore)
+
+Downloads any mix of: settings (per section), uploaded slicer presets, the
+database (`VACUUM INTO` snapshot) and customer files (models, thumbnails,
+quotation PDFs, showcase photos). One part comes in its own format (`.json`,
+`.sqlite`, `.tar`); several as one streamed `.tar` with `manifest.json` first.
+No part contains a secret in the clear (the database holds sealed values only
+this install's `SESSION_SECRET` opens). The database and files ask for the
+admin password again (15-minute cookie scoped to `/api/admin/backup`).
+
+Restoring shows what a file holds and lets you choose what to put back:
+
+- **Database:** checked (`integrity_check`, this shop's tables, foreign keys),
+  migrated to the current schema, then every table's rows are replaced in one
+  transaction while api and worker keep running. The job queue, locks and rate
+  limits (`jobs`, `kv`, `kv_zset`) are left as they are. The replaced database
+  is kept in the `db` volume under `backups/before-restore-<time>.sqlite`
+  (newest 5). A backup from a newer or different schema is refused.
+- **Files:** written only under names the shop itself generates; existing files
+  with the same name are overwritten, nothing is deleted.
+- **Settings:** chosen sections, as before; presets are test-sliced again.
+
+Restores stream up to 10 GiB (`/api/admin/backup/restore` in
+`docker/proxy/nginx.conf`). An outer proxy in front of this stack needs its own
+body limit raised for that path to restore anything large.
+
+### From the host
+
 Snapshot the database through a same-directory temporary file, publishing it by
 atomic rename only after the snapshot succeeds and is non-empty. `backup` uses
 `VACUUM INTO`, which is consistent while api and worker keep running:

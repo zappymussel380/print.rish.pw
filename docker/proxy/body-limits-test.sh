@@ -123,6 +123,11 @@ check /api/admin/backup 200 pass
 check /api/admin/backup 4096 pass
 check /api/admin/backup 20480 reject
 check /api/admin/backup-x 200 reject
+# Full backup restores stream up to 10 GiB through one exact route only.
+check /api/admin/backup/restore 200 pass
+check /api/admin/backup/restore 65536 pass
+check /api/admin/backup/unlock 200 reject
+check /api/admin/backup/download 200 reject
 
 # route <path> <expected upstream>
 route() {

@@ -245,6 +245,10 @@ export const RATE_LIMITS = {
   // reservation. This remains effective if client-IP attribution is broken or
   // an attacker rotates addresses, at the cost of a bounded login-DoS lever.
   adminLoginGlobal: { max: 25, windowSeconds: 900 },
+  // Entering the admin password again for a database/files backup (already
+  // signed in). Its own per-address bucket, so it can't lock the admin out of
+  // signing in; every guess still counts against adminLoginGlobal.
+  backupUnlock: { max: 5, windowSeconds: 900 },
   pdf: { max: 30, windowSeconds: 600 },
   quotationAccess: { max: 10, windowSeconds: 900 },
   contact: { max: 5, windowSeconds: 600 },

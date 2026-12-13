@@ -9,6 +9,7 @@
     ".": "./src/index.ts",
     "./migrate": "./src/migrate.ts",
     "./sqlite": "./src/sqlite.ts",
+    "./restore": "./src/restore.ts",
     "./testing": "./src/testing.ts"
   },
   "scripts": {

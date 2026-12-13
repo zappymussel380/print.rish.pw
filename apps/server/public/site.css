@@ -1265,3 +1265,12 @@ p.hint { line-height: 1.15rem; }
 .sub-fold > summary { display: flex; cursor: pointer; align-items: center; justify-content: space-between; padding: 0.5rem 0.75rem; font-size: 0.75rem; color: var(--faint); list-style: none; }
 .sub-fold > summary::-webkit-details-marker { display: none; }
 .sub-fold-body { display: flex; flex-direction: column; gap: 0.625rem; border-top: 1px solid var(--line); padding: 0.75rem; }
+
+/* Settings → Backup & restore */
+.backup-head { font-size: 0.95rem; font-weight: 600; margin: 1.25rem 0 0.25rem; }
+.backup-head:first-child { margin-top: 0; }
+.backup-parts { display: grid; gap: 0.35rem; margin: 0.75rem 0; }
+.backup-sections { display: grid; gap: 0.25rem; margin: 0.1rem 0 0.4rem 1.6rem; }
+.backup-unlock { margin: 0.5rem 0; }
+.backup-unlock input { max-width: 18rem; }
+.backup-progress { width: 100%; max-width: 24rem; height: 0.5rem; margin-top: 0.5rem; accent-color: currentColor; }
