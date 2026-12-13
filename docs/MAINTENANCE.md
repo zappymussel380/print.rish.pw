@@ -148,7 +148,11 @@ deletion policy. The sweep does not preserve a long-term reporting copy.
 ## Upgrading OrcaSlicer or profiles
 
 1. Download the exact official AppImage separately and calculate SHA-256.
-2. Update `ORCA_VERSION` and `ORCA_SHA256` in `docker/worker.Dockerfile`.
+2. Update `ORCA_VERSION` and `ORCA_SHA256` in `docker/worker.Dockerfile`, and
+   `ORCA_SOURCE_COMMIT` to the commit of the release tag
+   (`gh api repos/OrcaSlicer/OrcaSlicer/git/ref/tags/v<version>`). The build
+   fails if the preset JSON from that commit doesn't match the AppImage's
+   compiled preset caches.
 3. Re-flatten committed profiles and run the calibration-cube smoke gate in
    [ORCA-PROFILES.md](ORCA-PROFILES.md).
 4. Scan the extracted runtime and confirm any GUI-only vulnerable assets pruned
