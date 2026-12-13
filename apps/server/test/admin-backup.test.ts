@@ -209,6 +209,19 @@ describe("restore", () => {
     expect(profiles.queueProfileUpload).not.toHaveBeenCalled();
   });
 
+  it("skips section names inherited from Object, like constructor and __proto__", async () => {
+    await seedShop();
+    const backup = await download();
+    const before = await settingsSnapshot();
+    // JSON.parse makes "__proto__" an own key, as a real upload would (the envelope schema drops it).
+    const sections = JSON.parse('{"constructor":{},"toString":{},"__proto__":{},"hasOwnProperty":{}}');
+    const { status, json } = await restore({ ...backup, sections, presets: [] });
+    expect(status).toBe(200);
+    expect(json.restored).toEqual([]);
+    expect(json.skipped.map((s: { what: string }) => s.what).sort()).toEqual(["constructor", "hasOwnProperty", "toString"]);
+    expect(await settingsSnapshot()).toEqual(before);
+  });
+
   it("skips presets this install can't use or already has live", async () => {
     await seedShop();
     const backup = await download();
