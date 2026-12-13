@@ -46,3 +46,6 @@ data/
 *.sqlite-wal
 *.sqlite-shm
 .pg-export*/
+
+# Prisma client left over from before the SQLite rewrite on older checkouts.
+packages/db/generated/
