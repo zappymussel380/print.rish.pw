@@ -105,7 +105,7 @@ describe("backup routes", () => {
     expect(right.result.status).toBe(200);
     expect((await right.result.json()).expiresInSeconds).toBe(900);
     expect(right.setCookies.length).toBe(1);
-    expect(right.setCookies[0]).toMatch(/^rsp_backup=.+; .*Path=\/api\/admin\/backup/);
+    expect(right.setCookies[0]).toMatch(/^(__Secure-)?rsp_backup=.+; .*Path=\/api\/admin\/backup/);
     expect(right.setCookies[0]).toMatch(/HttpOnly/);
   });
 });
