@@ -1,7 +1,8 @@
 /** /admin/settings: shipping, email, GST, file clean-up, backup & restore. */
 import type { MailAdminView, RetentionSettings, ShippingAdminView, TaxSettings } from "@print/shared";
 import { mountAll, pageData } from "./admin/kit";
-import { mountBackup, mountMail, mountRetention, mountShipping, mountTax } from "./admin/settings";
+import { mountBackup } from "./admin/backup";
+import { mountMail, mountRetention, mountShipping, mountTax } from "./admin/settings";
 
 interface Data {
   shipping: ShippingAdminView;
