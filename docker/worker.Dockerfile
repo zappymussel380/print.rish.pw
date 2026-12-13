@@ -17,8 +17,8 @@ RUN apt-get update \
 # the AppImage name pinned to 2404 even as the base moves forward.
 FROM ubuntu:26.04@sha256:678c6550cc43645e08669028bc177f50be4e7c5b8cca677067b1914d4afc7a03 AS orca
 
-ARG ORCA_VERSION=2.4.2
-ARG ORCA_SHA256=d12fb8c8eac1aecd2dfb6377acd48f994f8fa439ed5292fa532dd82880f029fd
+ARG ORCA_VERSION=2.5.3
+ARG ORCA_SHA256=9f267beb0d6264d0326c888616d2a5a81461acb847de1c44a5a3178b3049b89a
 ADD https://github.com/OrcaSlicer/OrcaSlicer/releases/download/v${ORCA_VERSION}/OrcaSlicer_Linux_AppImage_Ubuntu2404_V${ORCA_VERSION}.AppImage /tmp/orca.AppImage
 # The headless worker never opens Orca's bundled GUI guide/include pages. Their
 # Swiper 7 copy is affected by GHSA-hmx5-qpq5-p643; remove the unused JavaScript
@@ -30,7 +30,48 @@ RUN echo "${ORCA_SHA256}  /tmp/orca.AppImage" | sha256sum -c - \
     && rm -rf /tmp/squashfs-root/resources/web/guide/swiper \
         /tmp/squashfs-root/resources/web/include/swiper \
     && mv /tmp/squashfs-root /opt/orca \
+    # Orca runs as a per-job sandbox uid, never as the owner of these files.
+    # 2.5 extracts hundreds of directories as 0700 root, so a real slice fails
+    # with "Permission denied" while a root-run check passes. Make the tree
+    # world-readable, nothing writable.
+    && chmod -R u+rwX,go+rX,go-w /opt/orca \
     && rm /tmp/orca.AppImage
+
+# Since 2.5 the AppImage carries its system presets only as compiled per-vendor
+# caches (resources/profiles/<vendor>.opc). Resolving an uploaded preset's
+# `inherits`/`include` and scripts/flatten-orca-profiles.py read them as JSON,
+# so take the very presets those caches were built from: the release tag's
+# resources/profiles, pinned by commit. ORCA_SOURCE_COMMIT must be the commit
+# of tag v${ORCA_VERSION}; the check below fails the build otherwise.
+# (Approach from mokshmridul's PR #218.)
+ARG ORCA_SOURCE_COMMIT=40c05129f566f3aef354ef4f9a6b3761fc678365
+ADD https://github.com/OrcaSlicer/OrcaSlicer.git#${ORCA_SOURCE_COMMIT}:resources/profiles /tmp/orca-profiles
+# Keep only the preset JSON, and require every compiled cache to match its
+# JSON's vendor version. The cache header is "ZCRO", then little-endian u64
+# fields: at byte 24 the vendor name's length and the name, then the version's
+# length and the version, which OrcaSlicer writes with four parts ("03.00.13"
+# in re3D.json is "3.0.0.13"). So compare the nonzero parts.
+RUN set -e; \
+    find /tmp/orca-profiles -type f ! -name '*.json' -delete; \
+    nonzero() { tr '.' '\n' | sed 's/^0*//' | grep . | paste -sd. -; }; \
+    checked=0; \
+    for opc in /opt/orca/resources/profiles/*.opc; do \
+        vendor=$(basename "$opc" .opc); \
+        json="/tmp/orca-profiles/$vendor.json"; \
+        [ -f "$json" ] || { echo "FATAL: no JSON presets for $vendor" >&2; exit 1; }; \
+        [ "$(head -c 4 "$opc")" = ZCRO ] || { echo "FATAL: $opc is not an OrcaSlicer preset cache" >&2; exit 1; }; \
+        name_len=$(od -An -tu8 -j 24 -N 8 "$opc" | tr -d ' '); \
+        ver_len=$(od -An -tu8 -j $((32 + name_len)) -N 8 "$opc" | tr -d ' '); \
+        cached=$(dd if="$opc" bs=1 skip=$((40 + name_len)) count="$ver_len" 2>/dev/null); \
+        shipped=$(grep -oE '"version"[[:space:]]*:[[:space:]]*"[0-9.]+"' "$json" | head -n1 | grep -oE '[0-9][0-9.]*'); \
+        [ -n "$shipped" ] && [ "$(printf '%s' "$shipped" | nonzero)" = "$(printf '%s' "$cached" | nonzero)" ] \
+            || { echo "FATAL: $vendor presets are $shipped, its OrcaSlicer cache $cached: ORCA_SOURCE_COMMIT is not v${ORCA_VERSION}" >&2; exit 1; }; \
+        checked=$((checked + 1)); \
+    done; \
+    [ "$checked" -gt 0 ] || { echo "FATAL: no OrcaSlicer preset caches found" >&2; exit 1; }; \
+    echo "OrcaSlicer presets: $checked vendors match their caches"; \
+    mv /tmp/orca-profiles /opt/orca-profiles; \
+    chmod -R u+rwX,go+rX,go-w /opt/orca-profiles
 
 # ---------- stage 2: production worker dependency tree ----------
 FROM node-runtime AS app-build
@@ -55,9 +96,10 @@ RUN pnpm --filter @print/worker build \
 # ---------- stage 3: runtime ----------
 FROM ubuntu:26.04@sha256:678c6550cc43645e08669028bc177f50be4e7c5b8cca677067b1914d4afc7a03
 
-ARG ORCA_VERSION=2.4.2
+ARG ORCA_VERSION=2.5.3
 ENV ORCA_VERSION=${ORCA_VERSION} \
     ORCA_BIN=/opt/orca/AppRun \
+    ORCA_PROFILES_ROOT=/opt/orca-profiles \
     NODE_ENV=production \
     DEBIAN_FRONTEND=noninteractive
 
@@ -109,6 +151,7 @@ RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack 
         /usr/local/bin/pnpm /usr/local/bin/pnpx /usr/local/bin/yarn /usr/local/bin/yarnpkg
 
 COPY --from=orca /opt/orca /opt/orca
+COPY --from=orca /opt/orca-profiles /opt/orca-profiles
 
 # Orca writes config/caches on startup; give it a writable, throwaway home.
 ENV HOME=/tmp/orca-home \

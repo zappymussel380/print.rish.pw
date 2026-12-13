@@ -3,9 +3,11 @@
 
 OrcaSlicer's CLI loads profile files passed via --load-settings/--load-filaments
 verbatim: it does NOT resolve their `inherits` chains (observed on v2.4.1 —
-filament_density arrives as "0" and slice_info weight is empty). This script
-walks the inheritance chain inside the extracted AppImage's resources and emits
-fully-merged profiles for the Bambu Lab A1 / 0.4 mm nozzle setup we ship.
+filament_density arrives as "0" and slice_info weight is empty), nor the
+templates 2.5+ presets `include`. This script walks both inside the release's
+preset JSON (the worker image's /opt/orca-profiles; the 2.5 AppImage itself only
+ships compiled caches) and emits fully-merged profiles for the Bambu Lab A1 /
+0.4 mm nozzle setup we ship.
 
 Run inside the worker image (see docs/ORCA-PROFILES.md):
 
@@ -49,7 +51,7 @@ def build_index(vendor_root: Path) -> dict[str, Path]:
     """Map every profile `name` to its file across the vendor tree."""
     index: dict[str, Path] = {}
     for sub in VENDOR_DIRS:
-        for f in (vendor_root / sub).glob("*.json"):
+        for f in sorted((vendor_root / sub).rglob("*.json")):
             try:
                 name = json.loads(f.read_text())["name"]
             except (json.JSONDecodeError, KeyError):
@@ -58,17 +60,33 @@ def build_index(vendor_root: Path) -> dict[str, Path]:
     return index
 
 
+# Preset metadata, never configuration: an `include`d template never carries it
+# in (the keys OrcaSlicer's JSON loader keeps out of a preset's config). Same
+# set as PRESET_META_KEYS in apps/worker/src/profile-gen.ts.
+PRESET_META_KEYS = {
+    "version", "is_custom_defined", "url", "name", "type", "setting_id", "filament_id",
+    "from", "description", "instantiation", "inherits", "include", "renamed_from",
+}
+
+
 def resolve(name: str, index: dict[str, Path], seen: tuple[str, ...] = ()) -> dict:
+    """The preset with its `inherits` chain merged, then (OrcaSlicer 2.5+) each
+    `include`d template's settings in order, then its own keys: the order
+    OrcaSlicer itself loads a system preset in."""
     if name in seen:
         raise RuntimeError(f"inheritance cycle: {' -> '.join(seen + (name,))}")
     if name not in index:
         raise RuntimeError(f"profile not found: {name!r} (needed by {seen[-1] if seen else '?'})")
     data = json.loads(index[name].read_text())
     parent_name = data.pop("inherits", None)
-    if not parent_name:
-        return data
-    merged = resolve(parent_name, index, seen + (name,))
-    merged.update(data)  # child keys win
+    includes = data.pop("include", None) or []
+    if isinstance(includes, str):
+        includes = [includes]
+    merged = resolve(parent_name, index, seen + (name,)) if parent_name else {}
+    for include in includes:
+        template = resolve(include, index, seen + (name,))
+        merged.update({k: v for k, v in template.items() if k not in PRESET_META_KEYS})
+    merged.update(data)  # the preset's own keys win
     return merged
 
 

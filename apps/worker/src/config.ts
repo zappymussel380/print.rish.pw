@@ -69,9 +69,10 @@ export const config = {
   maxSessionUploadBytes: int("MAX_SESSION_UPLOAD_MB", 900) * 1024 * 1024,
   maxModelsPerSession: int("MAX_MODELS_PER_SESSION", 20),
   storageReserveBytes: int("STORAGE_RESERVE_MB", 2048) * 1024 * 1024,
-  slicerVersion: str("ORCA_VERSION", "2.4.2"),
-  /** OrcaSlicer's bundled presets — what an uploaded preset's `inherits` names. */
-  orcaProfilesRoot: str("ORCA_PROFILES_ROOT", "/opt/orca/resources/profiles"),
+  slicerVersion: str("ORCA_VERSION", "2.5.3"),
+  /** OrcaSlicer's presets as JSON (since 2.5 the AppImage only ships compiled caches; the
+   *  image takes the release tag's JSON beside it) — what an uploaded preset's `inherits` names. */
+  orcaProfilesRoot: str("ORCA_PROFILES_ROOT", "/opt/orca-profiles"),
   /** Advanced mode (self-host installer): the owner uploads their own presets
    *  in the admin dashboard, and slices use them once a test slice passes. */
   advancedProfiles: process.env.ADVANCED_PROFILES === "1",

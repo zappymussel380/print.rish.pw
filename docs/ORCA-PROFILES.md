@@ -6,10 +6,26 @@ invokes the CLI.
 
 ## Version
 
-Pinned to **OrcaSlicer v2.4.2** (`ORCA_VERSION` in `docker/worker.Dockerfile`).
+Pinned to **OrcaSlicer v2.5.3** (`ORCA_VERSION` in `docker/worker.Dockerfile`).
 The AppImage is extracted at image-build time (`--appimage-extract`; FUSE is
 unavailable in containers) into `/opt/orca`, and run via `xvfb-run` because the
 CLI still initialises wxWidgets/GL on some paths.
+
+Since 2.5 the AppImage ships its system presets only as compiled per-vendor
+caches (`resources/profiles/<vendor>.opc`), not JSON. The image therefore also
+carries the release tag's `resources/profiles` JSON at `/opt/orca-profiles`
+(`ORCA_SOURCE_COMMIT`, checked against the caches at build time). That is what
+`flatten-orca-profiles.py` and uploaded-preset resolution read.
+
+2.5 presets also `include` shared templates (G-code, filament-family settings)
+besides `inherits`. Flattening merges the `inherits` chain, then each included
+template's settings in order, then the preset's own keys — the order Orca loads
+them in.
+
+**2.4.2 → 2.5.3 (2026-12-13):** re-flattened. Upstream's A1 processes moved
+sparse infill from crosshatch to grid and refreshed the A1 start/end G-code. On
+13 real customer models, grams changed by 0 to −3% (largest part −3.1%) and
+estimated time by −1 to −8% against 2.4.2.
 
 The persistent cache version is independently pinned in
 `packages/shared/src/settings-key.ts`. Any Orca/profile change that can affect
@@ -94,8 +110,8 @@ flattened (its full inheritance chain merged) once and committed.
 
 ### Re-flattening (Orca upgrade or profile change)
 
-`scripts/flatten-orca-profiles.py` walks the `inherits` chain from the AppImage's
-`resources/profiles/BBL/` and writes flattened JSONs, validating that
+`scripts/flatten-orca-profiles.py` walks the `inherits` chain (and `include`s)
+from the worker image's `/opt/orca-profiles/BBL/` and writes flattened JSONs, validating that
 `filament_density > 0`. Filament presets land in `scripts/profile-sources/` as
 overlay bases, never in `apps/worker/profiles/`, so re-flattening cannot clobber
 the Numakers profiles. Re-run it against the new AppImage, then re-run
