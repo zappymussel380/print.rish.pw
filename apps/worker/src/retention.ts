@@ -19,7 +19,7 @@ async function terminalQuotationsPage(cutoff: Date, afterId: string | undefined,
   );
   return quotations.map((q) => ({ ...q, items: items.filter((i) => i.quotationId === q.id) }));
 }
-import { UUID_PATTERN, normalizeRetention, toRetentionPolicy, type RetentionPolicy, type RetentionSettings } from "@print/shared";
+import { UUID_PATTERN, UUID_RE, normalizeRetention, toRetentionPolicy, type RetentionPolicy, type RetentionSettings } from "@print/shared";
 import { config } from "./config.js";
 
 async function rm(path: string | null | undefined): Promise<void> {
@@ -38,19 +38,21 @@ const PDF_RE = /^[A-Z]{2,5}-\d{4}-\d{4,}\.pdf$/;
 const ORPHAN_GRACE_MS = 2 * 60 * 60 * 1000;
 const FORMATS = new Set(["stl", "3mf", "obj", "amf"]);
 
+// Ids are checked before they become a path: a restored database is only
+// checked for its shape, and this runs as root.
 function expectedModelPath(model: { id: string; format: string }): string | null {
-  return FORMATS.has(model.format)
+  return UUID_RE.test(model.id) && FORMATS.has(model.format)
     ? resolve(config.uploadDir, `${model.id}.${model.format}`)
     : null;
 }
 
-function expectedThumbPath(modelId: string): string {
-  return resolve(config.uploadDir, "thumbs", `${modelId}.png`);
+function expectedThumbPath(modelId: string): string | null {
+  return UUID_RE.test(modelId) ? resolve(config.uploadDir, "thumbs", `${modelId}.png`) : null;
 }
 
 /** Original CAD file retained beside a converted model (STEP only today). */
 function expectedSourcePath(model: { id: string; sourceFormat?: string | null }): string | null {
-  return model.sourceFormat === "step"
+  return UUID_RE.test(model.id) && model.sourceFormat === "step"
     ? resolve(config.uploadDir, `${model.id}.step`)
     : null;
 }
@@ -145,14 +147,12 @@ async function reconcileOrphans(
       const models = all<Pick<UploadedModel, "id" | "thumbPath">>(
         sql`SELECT "id", "thumbPath" FROM "UploadedModel" WHERE "id" IN ${sql.in(ids)}`,
       );
-      return new Set(
-        models
-          .filter(
-            (model) =>
-              model.thumbPath && resolve(model.thumbPath) === expectedThumbPath(model.id),
-          )
-          .map((model) => expectedThumbPath(model.id)),
-      );
+      const keep = new Set<string>();
+      for (const model of models) {
+        const expected = expectedThumbPath(model.id);
+        if (expected && model.thumbPath && resolve(model.thumbPath) === expected) keep.add(expected);
+      }
+      return keep;
     },
   );
   removed += await cleanOrphanFiles(

@@ -53,10 +53,12 @@ export const config = {
    * job gets a distinct offset identity and a private staged model copy. */
   slicerUid: int("SLICER_UID", 1002),
   slicerGid: int("SLICER_GID", 3000),
-  /** Identity for the isolated upload-parse child. The gid sits outside the
-   * slicer range (3000 + concurrency offsets) so a parse child can never read
-   * another job's staged 0o440 root:gid model copy. */
-  parserUid: int("PARSER_UID", 1003),
+  /** Base identity for isolated parse children, offset per concurrent child
+   * (see parserPool). Both ranges sit outside the slicer's (1002 and 3000 +
+   * concurrency offsets): a job is reaped by uid, so a shared one would let it
+   * kill the other's, and a shared gid could read its staged 0o440 root:gid
+   * model copy. */
+  parserUid: int("PARSER_UID", 1100),
   parserGid: int("PARSER_GID", 3100),
   parseWorkRoot: str("PARSE_WORK_DIR", "/tmp/parse-jobs"),
   parseTimeoutMs: Math.min(int("PARSE_TIMEOUT_SECONDS", 600), 900) * 1000,
@@ -167,3 +169,37 @@ export const BASE_PROFILE_SET: ProfileSet = {
   machineFile: MACHINE_PROFILE,
   spec: printerSpec,
 };
+
+export interface IdentityConfig {
+  concurrency: number;
+  slicerUid: number;
+  slicerGid: number;
+  parserUid: number;
+  parserGid: number;
+  storageUid: number;
+  storageGid: number;
+}
+
+/** Parse children that can run at once: the single ingest job, plus a
+ *  thumbnail render at the end of each concurrent slice. */
+export const parserIdentityCount = (concurrency: number): number => concurrency + 1;
+
+/** Whether every untrusted child gets a non-root uid and gid that no other
+ *  kind of child, nor the stored files, uses. */
+export function identitiesAreDistinct(c: IdentityConfig): boolean {
+  const parsers = parserIdentityCount(c.concurrency);
+  const distinct = (slicer: number, parser: number, storage: number): boolean => {
+    const ranges = [
+      [slicer, slicer + c.concurrency],
+      [parser, parser + parsers],
+      [storage, storage + 1],
+    ] as const;
+    return (
+      ranges.slice(0, 2).every(([from, to]) => from >= 1000 && to < 65_000) &&
+      ranges.every(([from, to], i) => ranges.slice(i + 1).every(([from2, to2]) => to <= from2 || to2 <= from))
+    );
+  };
+  return (
+    distinct(c.slicerUid, c.parserUid, c.storageUid) && distinct(c.slicerGid, c.parserGid, c.storageGid)
+  );
+}

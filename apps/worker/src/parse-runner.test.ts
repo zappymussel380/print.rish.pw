@@ -209,3 +209,23 @@ describe("error types", () => {
     expect(error.failure.code).toBe("FILE_TOO_LARGE");
   });
 });
+
+// Only meaningful with real uids: as root in a container, not on a CI runner.
+describe.skipIf(process.getuid?.() !== 0)("concurrent parse children", () => {
+  it("finishing one doesn't kill the other", async () => {
+    const contents = await fixture("cube.stl");
+    await stageSource(contents);
+    const slow = runPreparedParse(inputFor(contents), {
+      childCommand: ["sh", "-c", "sleep 1.5; exit 3"], sandbox: true, workRoot,
+    }).catch((error: Error) => error.message);
+    await new Promise((r) => setTimeout(r, 500));
+    const quick = await renderThumbnailIsolated(
+      inputFor(contents, { jobId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd" }),
+      { childCommand: ["sh", "-c", "exit 4"], sandbox: true, workRoot },
+    ).catch((error: Error) => error.message);
+
+    expect(quick).toContain("code 4");
+    // Reached its own exit rather than being SIGKILLed with its neighbour.
+    expect(await slow).toContain("code 3");
+  });
+});

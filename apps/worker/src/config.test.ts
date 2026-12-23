@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
 import { CATALOG, MATERIAL_IDS, isCustomMaterial, materialFamily } from "@print/shared";
-import { MACHINE_PROFILE, config, filamentProfile, stubSlicerEnabled } from "./config";
+import { MACHINE_PROFILE, config, filamentProfile, identitiesAreDistinct, stubSlicerEnabled } from "./config";
 
 describe("stubSlicerEnabled", () => {
   it("is disabled when the flag is absent or explicitly false", () => {
@@ -68,5 +68,37 @@ describe("filamentProfile", () => {
     expect(Number((profile.filament_density as string[])[0])).toBe(
       CATALOG.materials[material].densityGcm3,
     );
+  });
+});
+
+describe("identitiesAreDistinct", () => {
+  const defaults = {
+    concurrency: 1,
+    slicerUid: 1002,
+    slicerGid: 3000,
+    parserUid: config.parserUid,
+    parserGid: config.parserGid,
+    storageUid: 1001,
+    storageGid: 1001,
+  };
+
+  it("holds for the default ranges at every allowed concurrency", () => {
+    for (let concurrency = 1; concurrency <= 8; concurrency++) {
+      expect(identitiesAreDistinct({ ...defaults, concurrency })).toBe(true);
+    }
+  });
+
+  it("refuses a parser uid that a second slicer would also get", () => {
+    // The old default: fine with one slicer, shared with the second.
+    expect(identitiesAreDistinct({ ...defaults, parserUid: 1003 })).toBe(true);
+    expect(identitiesAreDistinct({ ...defaults, parserUid: 1003, concurrency: 2 })).toBe(false);
+  });
+
+  it("refuses overlaps with stored files, gid overlaps, and system or unbounded ids", () => {
+    expect(identitiesAreDistinct({ ...defaults, storageUid: 1002 })).toBe(false);
+    expect(identitiesAreDistinct({ ...defaults, storageUid: defaults.parserUid + 1 })).toBe(false);
+    expect(identitiesAreDistinct({ ...defaults, parserGid: 3000 })).toBe(false);
+    expect(identitiesAreDistinct({ ...defaults, slicerUid: 0 })).toBe(false);
+    expect(identitiesAreDistinct({ ...defaults, parserUid: 65_000 })).toBe(false);
   });
 });

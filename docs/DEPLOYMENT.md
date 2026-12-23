@@ -123,9 +123,11 @@ server {
     add_header Strict-Transport-Security "max-age=31536000" always;
     server_tokens off;
 
-    # Small by default. Upload is the sole exception below.
-    client_max_body_size 64k;
-    client_body_timeout 15s;
+    # Above the largest ordinary admin body (9 MiB: gallery photos, settings
+    # backups). The compose proxy holds every endpoint to its own, tighter
+    # limit. Only uploads and backup restores need more, below.
+    client_max_body_size 10m;
+    client_body_timeout 60s;
     proxy_read_timeout 300s;
     proxy_send_timeout 300s;
 
@@ -133,6 +135,34 @@ server {
         client_max_body_size 301m;
         client_body_timeout 120s;
         proxy_request_buffering off;
+        proxy_pass http://<PROXY_BIND_ADDRESS>:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header Connection "";
+    }
+
+    location = /api/admin/backup/restore {
+        client_max_body_size 10241m;
+        client_body_timeout 120s;
+        proxy_request_buffering off;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+        proxy_pass http://<PROXY_BIND_ADDRESS>:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header Connection "";
+    }
+
+    location = /api/admin/backup/download {
+        proxy_buffering off;
+        proxy_read_timeout 900s;
+        proxy_send_timeout 3600s;
         proxy_pass http://<PROXY_BIND_ADDRESS>:8080;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
@@ -160,8 +190,10 @@ other sensitive query data from entering access logs. Do not add
 the complete request target, so the example records only `crit` and higher;
 this trades routine proxy warnings for
 query privacy. Use api logs, edge health, and `docker compose ps` for ordinary
-diagnosis. Keep the 301 MiB streaming exception exact; granting it to `/` lets
-small JSON endpoints become buffering/slow-body targets at the edge.
+diagnosis. Keep the upload and restore exceptions exact; granting them to `/`
+lets small JSON endpoints become buffering/slow-body targets at the edge. An
+edge limit below the application's makes large uploads and restores fail with a
+bare 413 that never reaches it.
 
 ### Nginx Proxy Manager
 

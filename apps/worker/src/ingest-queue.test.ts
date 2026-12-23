@@ -38,6 +38,7 @@ vi.mock("./config.js", async () => ({ ...__actual[0], ...(await (async () => ({
     thumbSize: 64,
     storageUid: typeof process.getuid === "function" ? process.getuid() : 1001,
     storageGid: typeof process.getgid === "function" ? process.getgid() : 1001,
+    concurrency: 1,
     parserUid: typeof process.getuid === "function" ? process.getuid() : 1003,
     parserGid: typeof process.getgid === "function" ? process.getgid() : 3100,
     get parseWorkRoot() {

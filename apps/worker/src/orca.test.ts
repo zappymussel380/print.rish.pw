@@ -1,8 +1,9 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "bun:test";
-import { describeMissingOutput, orcaChildEnv, orcaCommand, parseOrcaProgressLine } from "./orca";
+import { describeMissingOutput, followProgressPipe, orcaChildEnv, orcaCommand, parseOrcaProgressLine } from "./orca";
 
 describe("parseOrcaProgressLine", () => {
   it("reads Orca's total percentage and operation message", () => {
@@ -100,5 +101,42 @@ describe("orcaChildEnv", () => {
       delete process.env.SESSION_SECRET;
       delete process.env.DATABASE_URL;
     }
+  });
+});
+
+describe("followProgressPipe", () => {
+  let dir = "";
+  afterEach(async () => {
+    if (dir) await rm(dir, { recursive: true, force: true });
+    dir = "";
+  });
+  const fifo = async (name: string): Promise<string> => {
+    dir ||= await mkdtemp(join(tmpdir(), "print-progress-"));
+    const path = join(dir, name);
+    expect(spawnSync("mkfifo", [path]).status).toBe(0);
+    return path;
+  };
+
+  it("delivers what a writer sends, including text written just before the end", async () => {
+    const path = await fifo("written");
+    let text = "";
+    const stop = followProgressPipe(path, (chunk) => (text += chunk));
+    await writeFile(path, "first\n");
+    await new Promise((r) => setTimeout(r, 450));
+    expect(text).toBe("first\n");
+    await writeFile(path, "last \u20b9\n");
+    stop();
+    stop();
+    expect(text).toBe("first\nlast \u20b9\n");
+  });
+
+  it("leaves async file access working after many runs that never opened the pipe", async () => {
+    // One more than libuv's default four threads would already have hung.
+    for (let i = 0; i < 6; i++) followProgressPipe(await fifo(`unopened-${i}`), () => {})();
+    const outcome = await Promise.race([
+      stat(dir).then(() => "ok"),
+      new Promise((r) => setTimeout(() => r("blocked"), 2000)),
+    ]);
+    expect(outcome).toBe("ok");
   });
 });

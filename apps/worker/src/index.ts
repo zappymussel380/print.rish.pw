@@ -20,7 +20,7 @@ import {
   RETENTION_BOUNDS,
   type PurgeJobData,
 } from "@print/shared";
-import { config } from "./config.js";
+import { config, identitiesAreDistinct } from "./config.js";
 import { INGEST_WORKER_OPTIONS, processIngestJob, terminalCleanup } from "./ingest.js";
 import { renderThumbnailIsolated } from "./parse-runner.js";
 import { runSlice } from "./orca.js";
@@ -49,17 +49,10 @@ if (!runningAsRoot && !config.allowInsecureSlicer && !config.stubSlicer) {
     "Refusing to run Orca under the credential-bearing worker UID; use the hardened container or explicitly set ALLOW_INSECURE_SLICER=true for local development",
   );
 }
-if (
-  config.slicerUid < 1000 ||
-  config.slicerGid < 1000 ||
-  config.slicerUid + config.concurrency >= 65_000 ||
-  config.slicerGid + config.concurrency >= 65_000 ||
-  (config.storageUid >= config.slicerUid &&
-    config.storageUid < config.slicerUid + config.concurrency) ||
-  (config.storageGid >= config.slicerGid &&
-    config.storageGid < config.slicerGid + config.concurrency)
-) {
-  throw new Error("Slicer UID/GID range must be non-root, bounded, and distinct from storage ownership");
+if (!identitiesAreDistinct(config)) {
+  throw new Error(
+    "Slicer and parser UID/GID ranges must be non-root, bounded, and distinct from each other and from storage ownership",
+  );
 }
 if (!runningAsRoot && !config.stubSlicer) {
   log.warn("ALLOW_INSECURE_SLICER is enabled; Orca can access worker credentials and uploads");
