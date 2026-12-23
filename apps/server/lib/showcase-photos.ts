@@ -1,12 +1,12 @@
 import { opendir, stat } from "node:fs/promises";
 import { join } from "node:path";
-import type { RecentPrint } from "@print/shared";
+import { RECENT_PRINT_PHOTO_EXTS, UUID_PATTERN, type RecentPrint } from "@print/shared";
 import { removeQuietly, showcasePath, uploadRoot } from "./storage";
 
 /** A photo that has been uploaded but never appeared in the list must survive
  *  long enough for the admin to finish writing its caption and save. */
 const ORPHAN_GRACE_MS = 60 * 60 * 1000;
-const SHOWCASE_FILE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(jpg|png)$/;
+const SHOWCASE_FILE_RE = new RegExp(`^${UUID_PATTERN}\\.(?:${RECENT_PRINT_PHOTO_EXTS.join("|")})$`);
 
 /**
  * Delete showcase photos no saved entry points at.

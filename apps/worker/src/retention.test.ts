@@ -79,6 +79,25 @@ describe("retention and STEP sources", () => {
     expect(await findModel(STALE_ID)).toBeNull();
   });
 
+  it("never follows a model id out of the upload folder", async () => {
+    // A restored database is checked for its shape, not for what its ids say.
+    const outside = await mkdtemp(join(tmpdir(), "print-outside-"));
+    try {
+      const names = ["victim.stl", "victim.step", "victim.png"];
+      for (const name of names) await putOld(join(outside, name));
+      // Climbs far enough from both uploads/ and uploads/thumbs/.
+      const id = `${"../".repeat(12)}${outside.slice(1)}/victim`;
+      await insertModel({ id, format: "stl", sourceFormat: "step", createdAt: new Date(Date.now() - 2 * 86_400_000) });
+
+      await runRetention(log, POLICY);
+
+      expect(await findModel(id)).toBeNull();
+      for (const name of names) expect(existsSync(join(outside, name))).toBe(true);
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
+  });
+
   it("keeps live STEP sources and reaps orphaned ones", async () => {
     const liveStored = join(mocks.state.dir, `${LIVE_ID}.stl`);
     const liveSource = join(mocks.state.dir, `${LIVE_ID}.step`);

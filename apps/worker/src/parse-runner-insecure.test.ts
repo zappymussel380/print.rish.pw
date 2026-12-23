@@ -20,6 +20,7 @@ vi.mock("./config.js", async () => ({ ...__actual[0], ...(await (() => ({
       return join(state.dir, "work");
     },
     parseTimeoutMs: 60_000,
+    concurrency: 1,
     parserUid: 1003,
     parserGid: 3100,
     maxUploadBytes: 10 * 1024 * 1024,

@@ -61,6 +61,13 @@ afterEach(async () => {
 });
 
 describe("pruneUnreferencedShowcasePhotos", () => {
+  it.each(["jpg", "png", "webp"] as const)("deletes a removed print's %s photo", async (photoExt) => {
+    const path = join(state.dir, "showcase", `${ID.removed}.${photoExt}`);
+    await writeFile(path, "x");
+    expect(await pruneUnreferencedShowcasePhotos([], [{ ...print(ID.removed), photoExt }])).toBe(1);
+    expect(existsSync(path)).toBe(false);
+  });
+
   it("keeps every photo the saved list still points at", async () => {
     await write(ID.kept);
     const removed = await pruneUnreferencedShowcasePhotos([print(ID.kept)]);

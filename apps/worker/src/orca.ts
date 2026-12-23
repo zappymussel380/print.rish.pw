@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
-import { constants, createReadStream, createWriteStream } from "node:fs";
+import { closeSync, constants, createWriteStream, openSync, readSync } from "node:fs";
 import { chmod, chown, mkdir, open, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
+import { StringDecoder } from "node:string_decoder";
 import { extractZipEntry, PREARRANGED_PLATE_STL_HEADER } from "@print/geometry";
 import { supportGramsOf } from "./gcode-support";
 import type { SliceSettings } from "@print/shared";
@@ -175,6 +176,45 @@ async function createProgressPipe(path: string): Promise<void> {
   });
 }
 
+const PROGRESS_POLL_MS = 200;
+
+/** Follow a progress FIFO until the returned function is called.
+ *
+ * Polled, never a createReadStream: opening a FIFO for reading blocks a libuv
+ * threadpool thread until something opens the other end, and an Orca that dies
+ * first never does. Destroying the stream doesn't free that thread, so the
+ * default pool of four is gone after four such runs and every async file call
+ * in the worker hangs. O_RDWR returns at once with no writer present, and
+ * O_NONBLOCK keeps an empty pipe from stalling the event loop. */
+export function followProgressPipe(path: string, onText: (text: string) => void): () => void {
+  const fd = openSync(path, constants.O_RDWR | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+  const decoder = new StringDecoder("utf8");
+  const buffer = Buffer.alloc(8192);
+  const drain = () => {
+    // At most one full pipe (64 KiB) a turn: the writer is untrusted and could
+    // otherwise keep this loop, and with it the orchestrator, busy.
+    for (let reads = 0; reads < 8; reads++) {
+      let bytes: number;
+      try {
+        bytes = readSync(fd, buffer, 0, buffer.length, null);
+      } catch {
+        return; // EAGAIN: nothing written since the last look
+      }
+      if (bytes === 0) return;
+      onText(decoder.write(buffer.subarray(0, bytes)));
+    }
+  };
+  const timer = setInterval(drain, PROGRESS_POLL_MS);
+  let stopped = false;
+  return () => {
+    if (stopped) return;
+    stopped = true;
+    clearInterval(timer);
+    drain();
+    closeSync(fd);
+  };
+}
+
 async function runOrca(
   args: string[],
   cwd: string,
@@ -189,9 +229,8 @@ async function runOrca(
 
   return new Promise((resolvePromise, rejectPromise) => {
     let progressBuffer = "";
-    const progressStream = createReadStream(pipePath, { encoding: "utf8" });
-    progressStream.on("data", (chunk: string | Buffer) => {
-      progressBuffer += chunk.toString();
+    const stopProgress = followProgressPipe(pipePath, (text) => {
+      progressBuffer += text;
       if (progressBuffer.length > 8192) progressBuffer = progressBuffer.slice(-8192);
       let newline = progressBuffer.indexOf("\n");
       while (newline >= 0) {
@@ -202,7 +241,6 @@ async function runOrca(
         newline = progressBuffer.indexOf("\n");
       }
     });
-    progressStream.on("error", () => {});
 
     const orcaArgs = [...args.slice(0, -1), "--pipe", pipePath, args.at(-1)!];
     const runningAsRoot = typeof process.getuid === "function" && process.getuid() === 0;
@@ -234,7 +272,7 @@ async function runOrca(
       if (finished) return;
       finished = true;
       if (timer) clearTimeout(timer);
-      progressStream.destroy();
+      stopProgress();
       // Do not wait for `close`: an escaped descendant can inherit these pipe
       // descriptors and keep Node waiting forever after the original process
       // exits. Closing our readers plus UID reaping makes completion independent

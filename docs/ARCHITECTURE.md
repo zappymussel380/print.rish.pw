@@ -108,7 +108,7 @@ coordinates and its original toolpath. Rows are scoped to an anonymous signed `q
 session cookie.
 The route enforces a 300 MiB hard file limit, byte and session quotas, a storage
 reserve, archive/XML expansion limits, at most 20 3MF plates, and a global
-four-million-triangle/one-million-vertex budget. XML element/depth and OBJ line
+four-million-triangle/2.5-million-vertex budget. XML element/depth and OBJ line
 budgets prevent small-input structural explosions. Relevant 3MF entries share
 one aggregate decompression budget; storage reservations and session quotas use
 the final expanded STL byte count. The sole global consumer rechecks session

@@ -18,7 +18,8 @@ import {
   type ParseChildSuccess,
 } from "@print/shared";
 import { config } from "./config.js";
-import { killIdentityProcesses } from "./orca.js";
+import { killIdentityProcesses, type SlicerIdentity } from "./orca.js";
+import { parserPool } from "./slicer-pool.js";
 
 /** Trusted half of upload parsing: stages a verified private copy of the
  * upload, runs the parse child under a throwaway uid (see parse-child.ts), and
@@ -116,6 +117,7 @@ async function stageParseInput(
   input: ParseSourceInput | PreparedParseInput,
   workDir: string,
   sandbox: boolean,
+  identity: SlicerIdentity,
 ): Promise<string> {
   if (!UUID_RE.test(input.jobId)) throw new Error("Parse job has an invalid work identity");
   const asRoot = sandbox && runningAsRoot();
@@ -128,7 +130,7 @@ async function stageParseInput(
   await mkdir(inputDir, { mode: 0o700 });
   await mkdir(outDir, { mode: 0o700 });
   if (asRoot) {
-    await chown(outDir, config.parserUid, config.parserGid);
+    await chown(outDir, identity.uid, identity.gid);
   }
 
   const staged = join(inputDir, `model.${input.format}`);
@@ -155,9 +157,9 @@ async function stageParseInput(
     throw new Error("Queued upload failed its hash integrity check");
   }
   if (asRoot) {
-    await chown(staged, 0, config.parserGid);
+    await chown(staged, 0, identity.gid);
     await chmod(inputDir, 0o550);
-    await chown(inputDir, 0, config.parserGid);
+    await chown(inputDir, 0, identity.gid);
   }
   return staged;
 }
@@ -174,14 +176,15 @@ async function runChild(
   params: ParseChildParams,
   cwd: string,
   options: ParseRunnerOptions,
+  identity: SlicerIdentity,
 ): Promise<ChildRun> {
   const asRoot = sandboxEnabled(options) && runningAsRoot();
   const base = options.childCommand ?? defaultChildCommand();
   const [command, ...args] = asRoot
     ? [
         "setpriv",
-        `--reuid=${config.parserUid}`,
-        `--regid=${config.parserGid}`,
+        `--reuid=${identity.uid}`,
+        `--regid=${identity.gid}`,
         "--clear-groups",
         "--bounding-set=-all",
         "--inh-caps=-all",
@@ -240,7 +243,7 @@ async function runChild(
       child.stderr.destroy();
       if (asRoot) {
         try {
-          await killIdentityProcesses(config.parserUid);
+          await killIdentityProcesses(identity.uid);
         } catch (err) {
           rejectPromise(err);
           setImmediate(() => process.exit(1));
@@ -310,6 +313,28 @@ async function verifyOutputFile(outDir: string, name: string, expectedBytes: num
   }
 }
 
+/** Stage an input and run one parse child on it, under an identity no other
+ *  running child has. */
+async function runStaged(
+  input: ParseSourceInput | PreparedParseInput,
+  workDir: string,
+  options: ParseRunnerOptions,
+  params: (staged: string) => ParseChildParams,
+): Promise<ChildRun> {
+  const sandbox = sandboxEnabled(options);
+  const identity = await parserPool.acquire();
+  try {
+    const staged = await stageParseInput(input, workDir, sandbox, identity);
+    const run = await runChild(params(staged), workDir, options, identity);
+    // The caller reads the output after this identity is free again. Take the
+    // folder back so whichever child gets the identity next can't reach it.
+    if (sandbox && runningAsRoot()) await chown(join(workDir, "out"), 0, 0);
+    return run;
+  } finally {
+    parserPool.release(identity);
+  }
+}
+
 export async function runPreparedParse(
   input: PreparedParseInput,
   options: ParseRunnerOptions = {},
@@ -317,28 +342,23 @@ export async function runPreparedParse(
   const workDir = join(options.workRoot ?? config.parseWorkRoot, input.jobId);
   const outDir = join(workDir, "out");
   try {
-    const staged = await stageParseInput(input, workDir, sandboxEnabled(options));
-    const run = await runChild(
-      {
-        mode: "prepare",
-        inputPath: staged,
-        originalName: input.originalName,
-        format: input.format,
-        sourceSha256: input.sha256,
-        outDir,
-        thumbSize: config.thumbSize,
-        maxUploadBytes: config.maxUploadBytes,
-        ...(input.bedMm ? { bedMm: input.bedMm } : {}),
-        ...(input.format === "step"
-          ? {
-              stepConvertBin: config.stepConvertBin,
-              stepConvertTimeoutMs: config.stepConvertTimeoutMs,
-            }
-          : {}),
-      },
-      workDir,
-      options,
-    );
+    const run = await runStaged(input, workDir, options, (staged) => ({
+      mode: "prepare",
+      inputPath: staged,
+      originalName: input.originalName,
+      format: input.format,
+      sourceSha256: input.sha256,
+      outDir,
+      thumbSize: config.thumbSize,
+      maxUploadBytes: config.maxUploadBytes,
+      ...(input.bedMm ? { bedMm: input.bedMm } : {}),
+      ...(input.format === "step"
+        ? {
+            stepConvertBin: config.stepConvertBin,
+            stepConvertTimeoutMs: config.stepConvertTimeoutMs,
+          }
+        : {}),
+    }));
     const result = parseChildOutput(run);
     if (result.models.length === 0) throw new Error("Parse child produced no models");
 
@@ -382,20 +402,15 @@ export async function renderThumbnailIsolated(
 ): Promise<Buffer> {
   const workDir = join(options.workRoot ?? config.parseWorkRoot, input.jobId);
   try {
-    const staged = await stageParseInput(input, workDir, sandboxEnabled(options));
     const outPath = join(workDir, "out", "thumb.png");
-    const run = await runChild(
-      {
-        mode: "thumbnail",
-        inputPath: staged,
-        format: input.format,
-        outPath,
-        thumbSize: config.thumbSize,
-        maxUploadBytes: config.maxUploadBytes,
-      },
-      workDir,
-      options,
-    );
+    const run = await runStaged(input, workDir, options, (staged) => ({
+      mode: "thumbnail",
+      inputPath: staged,
+      format: input.format,
+      outPath,
+      thumbSize: config.thumbSize,
+      maxUploadBytes: config.maxUploadBytes,
+    }));
     parseChildOutput(run);
     const handle = await open(outPath, constants.O_RDONLY | constants.O_NOFOLLOW);
     try {
