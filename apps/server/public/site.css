@@ -782,9 +782,10 @@ select.input-base { appearance: none; }
 .card-alert { width: 2.5rem; height: 2.5rem; color: var(--danger); }
 .card-thumb { height: 100%; width: 100%; object-fit: contain; padding: 0.5rem; }
 .card-chips { position: absolute; bottom: 0.5rem; left: 0.5rem; display: flex; gap: 0.375rem; }
-.card-body { min-width: 0; padding: 1.25rem; }
-.card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.75rem; }
-.card-title { min-width: 0; }
+/* Scoped to the quote card: the public pages share these class names. */
+.card .card-body { min-width: 0; padding: 1.25rem; }
+.card .card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.75rem; }
+.card .card-title { min-width: 0; }
 .card-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 650; }
 .card-meta { margin-top: 0.125rem; font-size: 0.75rem; line-height: 1rem; color: var(--faint); }
 .card-remove {
