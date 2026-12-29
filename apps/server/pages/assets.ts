@@ -46,7 +46,14 @@ function makeAsset(body: Uint8Array<ArrayBuffer>, type: string, immutable: boole
 /** Minify a stylesheet (production only). Absolute /assets/ URLs inside it
  *  stay as they are. */
 async function minifyCss(file: string): Promise<Uint8Array<ArrayBuffer>> {
-  const result = await Bun.build({ entrypoints: [file], minify: true, external: ["/assets/*"] });
+  const result = await Bun.build({
+    entrypoints: [file],
+    minify: true,
+    external: ["/assets/*"],
+    // Bun's default since 1.5 is Safari 16.4 / Chrome 111, whose media range
+    // syntax older phones ignore, losing the responsive layout.
+    cssTarget: ["chrome80", "edge80", "firefox78", "safari14"],
+  });
   const output = result.outputs[0];
   if (!result.success || !output) throw new AggregateError(result.logs, `minifying ${file} failed`);
   return new Uint8Array(await output.arrayBuffer());
