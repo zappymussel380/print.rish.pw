@@ -75,7 +75,7 @@ RUN set -e; \
 
 # ---------- stage 2: production worker dependency tree ----------
 FROM node-runtime AS app-build
-COPY --from=oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 /usr/local/bin/bun /usr/local/bin/bun
+COPY --from=oven/bun:1.5.0@sha256:01967713f1169462f5d7a800801b3371a1061262bb44b9425a9049cee5d8eed8 /usr/local/bin/bun /usr/local/bin/bun
 RUN corepack enable && corepack prepare pnpm@11.12.0 --activate
 WORKDIR /build
 COPY pnpm-workspace.yaml pnpm-lock.yaml package.json tsconfig.base.json ./

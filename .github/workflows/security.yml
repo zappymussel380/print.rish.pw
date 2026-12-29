@@ -107,7 +107,7 @@ jobs:
         # Copied out of the same digest-pinned image the API server runs on, so
         # tests and production use one Bun build and no extra action is trusted.
         run: |
-          id=$(docker create oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18)
+          id=$(docker create oven/bun:1.5.0@sha256:01967713f1169462f5d7a800801b3371a1061262bb44b9425a9049cee5d8eed8)
           sudo docker cp "$id:/usr/local/bin/bun" /usr/local/bin/bun
           docker rm "$id" >/dev/null
           bun --version
@@ -359,7 +359,7 @@ jobs:
           net=$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' \
             "$(docker compose ps -q api)" | tr ' ' '\n' | grep -m1 edge)
           docker run --rm --network "$net" -v "$PWD:/workspace" -w /workspace \
-            oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 bun apps/server/scripts/stack-slice-smoke.mjs http://api:3001 https://api:3001
+            oven/bun:1.5.0@sha256:01967713f1169462f5d7a800801b3371a1061262bb44b9425a9049cee5d8eed8 bun apps/server/scripts/stack-slice-smoke.mjs http://api:3001 https://api:3001
 
       - name: Assert Orca staged inside the job sandbox
         # Regression guard for the 2026-08-11 outage: if this shared path exists,
@@ -394,7 +394,7 @@ jobs:
           persist-credentials: false
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: javascript-typescript
 
@@ -406,7 +406,7 @@ jobs:
       - name: Install and build
         run: |
           # The worker bundle is built by Bun (same pinned binary as the verify job).
-          id=$(docker create oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18)
+          id=$(docker create oven/bun:1.5.0@sha256:01967713f1169462f5d7a800801b3371a1061262bb44b9425a9049cee5d8eed8)
           sudo docker cp "$id:/usr/local/bin/bun" /usr/local/bin/bun
           docker rm "$id" >/dev/null
           corepack enable
@@ -415,4 +415,4 @@ jobs:
           pnpm build
 
       - name: Analyze
-        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
