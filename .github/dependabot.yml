@@ -6,9 +6,9 @@ updates:
       interval: weekly
     open-pull-requests-limit: 10
     ignore:
-      # TypeScript 7 is the native (Go) port. `tsc --noEmit` is the only static
-      # gate now that eslint is gone, so a major that changes the compiler is
-      # taken deliberately, by hand, rather than as a routine bump.
+      # `tsc --noEmit` is the only static gate now that eslint is gone, so a
+      # compiler major is taken deliberately, by hand, rather than as a routine
+      # bump (7, the native port, was taken that way).
       - dependency-name: typescript
         update-types: ["version-update:semver-major"]
 
