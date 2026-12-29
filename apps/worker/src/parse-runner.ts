@@ -27,6 +27,8 @@ import { parserPool } from "./slicer-pool.js";
 
 const MAX_CHILD_STDOUT_BYTES = 512 * 1024;
 const MAX_THUMB_BYTES = 8 * 1024 * 1024;
+/** How long to wait for a finished child's pipes to reach end-of-file. */
+const DRAIN_GRACE_MS = 2_000;
 
 export class ParseRunnerPublicError extends Error {
   constructor(readonly failure: IngestPublicFailure) {
@@ -232,6 +234,10 @@ async function runChild(
       if (stderr.length > 8000) stderr = stderr.slice(-8000);
     });
 
+    // "exit" can fire while the child's last output is still in the pipe;
+    // "close" only fires once both pipes have been read to the end.
+    const drained = new Promise<void>((resolve) => child.once("close", () => resolve()));
+
     let finished = false;
     let timedOut = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -239,8 +245,6 @@ async function runChild(
       if (finished) return;
       finished = true;
       if (timer) clearTimeout(timer);
-      child.stdout.destroy();
-      child.stderr.destroy();
       if (asRoot) {
         try {
           await killIdentityProcesses(identity.uid);
@@ -250,6 +254,14 @@ async function runChild(
           return;
         }
       }
+      // Bounded: a stray descendant may hold the pipes open after the exit.
+      if (!timedOut && code !== -1) {
+        let grace: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([drained, new Promise<void>((resolve) => (grace = setTimeout(resolve, DRAIN_GRACE_MS)))]);
+        clearTimeout(grace);
+      }
+      child.stdout.destroy();
+      child.stderr.destroy();
       resolvePromise({ code, signal, timedOut, stdout, stderrTail: stderr.slice(-1200) });
     };
     timer = setTimeout(() => {

@@ -12,6 +12,8 @@ import { join } from "node:path";
  * the exit code. */
 
 export const DEFAULT_STEP_CONVERT_BIN = "/usr/bin/occt-draw";
+/** How long to wait for DRAW's pipes to reach end-of-file after it exits. */
+const DRAIN_GRACE_MS = 2_000;
 const DEFAULT_TIMEOUT_MS = 120_000;
 /** Tessellation of a CAD solid can legitimately outgrow its STEP source. */
 const DEFAULT_MAX_STL_BYTES = 512 * 1024 * 1024;
@@ -74,7 +76,7 @@ function runConverter(
 
     let finished = false;
     let timedOut = false;
-    const timer = setTimeout(() => {
+    let timer = setTimeout(() => {
       timedOut = true;
       child.kill("SIGKILL");
     }, timeoutMs);
@@ -85,15 +87,23 @@ function runConverter(
       clearTimeout(timer);
       rejectPromise(error);
     });
-    // `exit`, not `close`: a killed DRAW can leave grandchildren holding the
-    // stdio pipes open, and the sandbox's overall cleanup reaps those.
-    child.on("exit", () => {
+    const settle = () => {
       if (finished) return;
       finished = true;
       clearTimeout(timer);
       child.stdout.destroy();
       child.stderr.destroy();
       resolvePromise({ stdout, timedOut });
+    };
+    // `close` means both pipes were read to the end; `exit` can come first, with
+    // the sentinel still unread. But a killed DRAW can leave grandchildren
+    // holding the pipes open, so after `exit` the wait for `close` is bounded
+    // (the sandbox's overall cleanup reaps those).
+    child.once("close", settle);
+    child.once("exit", () => {
+      clearTimeout(timer);
+      if (timedOut) settle();
+      else timer = setTimeout(settle, DRAIN_GRACE_MS);
     });
   });
 }

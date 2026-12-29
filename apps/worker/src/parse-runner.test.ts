@@ -109,6 +109,36 @@ describe("runPreparedParse", () => {
     });
   });
 
+  it("keeps a result that is delivered just after the child's exit event", async () => {
+    const contents = await fixture("cube.stl");
+    await stageSource(contents);
+    // Node can report the exit before the last pipe data. A background writer
+    // makes that order certain instead of a matter of load.
+    const late = [
+      "sh",
+      "-c",
+      `(sleep 0.2; echo '{"ok":false,"publicCode":"LATE_LINE","message":"kept"}') & exit 64`,
+    ];
+    await expect(
+      runPreparedParse(inputFor(contents), { childCommand: late, workRoot, sandbox: false }),
+    ).rejects.toMatchObject({ failure: { code: "LATE_LINE", message: "kept" } });
+  });
+
+  it("does not wait for a descendant that keeps the pipes open", async () => {
+    const contents = await fixture("cube.stl");
+    await stageSource(contents);
+    const stray = [
+      "sh",
+      "-c",
+      `echo '{"ok":false,"publicCode":"DONE","message":"kept"}'; sleep 8 & exit 64`,
+    ];
+    const started = Date.now();
+    await expect(
+      runPreparedParse(inputFor(contents), { childCommand: stray, workRoot, sandbox: false }),
+    ).rejects.toMatchObject({ failure: { code: "DONE" } });
+    expect(Date.now() - started).toBeLessThan(4_500);
+  });
+
   it("refuses to stage a source whose hash does not match the queued metadata", async () => {
     const contents = await fixture("cube.stl");
     await stageSource(contents);
